@@ -321,6 +321,7 @@ const chatSocket = (io) => {
 
                         await Transaction.create({
                             userId,
+                            gurujiId,
                             amount: 5,
                             type: 'debit',
                             reason: 'chat_with_guruji'

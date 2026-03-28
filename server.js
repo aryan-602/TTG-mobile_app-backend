@@ -144,6 +144,92 @@ app.get('/api/gurujis', async (req, res) => {
     }
 });
 
+// ✅ Guruji earnings summary
+app.get('/api/guruji/:gurujiId/earnings', async (req, res) => {
+    try {
+        const Transaction = require('./src/models/transactionModel');
+        const gurujiId = req.params.gurujiId;
+
+        const now = new Date();
+        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+        const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+
+        const allTx = await Transaction.find({
+            gurujiId,
+            reason: 'chat_with_guruji'
+        });
+
+        const todayEarning = allTx
+            .filter(t => new Date(t.timestamp) >= todayStart)
+            .reduce((sum, t) => sum + t.amount, 0);
+
+        const lastMonthEarning = allTx
+            .filter(t => {
+                const d = new Date(t.timestamp);
+                return d >= lastMonthStart && d < monthStart;
+            })
+            .reduce((sum, t) => sum + t.amount, 0);
+
+        const totalEarning = allTx.reduce((sum, t) => sum + t.amount, 0);
+
+        // Total chat mins (each transaction = 1 min)
+        const totalChatMins = allTx.length;
+
+        res.json({
+            success: true,
+            todayEarning,
+            lastMonthEarning,
+            totalEarning,
+            totalChatMins,
+        });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ✅ Guruji session history
+app.get('/api/guruji/:gurujiId/history', async (req, res) => {
+    try {
+        const Transaction = require('./src/models/transactionModel');
+        const gurujiId = req.params.gurujiId;
+
+        // Group transactions by userId + date to create sessions
+        const transactions = await Transaction.find({
+            gurujiId,
+            reason: 'chat_with_guruji'
+        }).populate('userId', 'name').sort({ timestamp: -1 });
+
+        // Group by user+day to create session entries
+        const sessionMap = {};
+        for (const tx of transactions) {
+            const date = new Date(tx.timestamp).toLocaleDateString('en-IN');
+            const userName = tx.userId?.name || 'Unknown User';
+            const key = `${tx.userId?._id}_${date}`;
+            if (!sessionMap[key]) {
+                sessionMap[key] = {
+                    name: userName,
+                    type: 'Chat',
+                    date,
+                    durationMins: 0,
+                    earning: 0,
+                };
+            }
+            sessionMap[key].durationMins += 1;
+            sessionMap[key].earning += tx.amount;
+        }
+
+        const sessions = Object.values(sessionMap).map(s => ({
+            ...s,
+            duration: '${s.durationMins} min',
+        }));
+
+        res.json({ success: true, sessions });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
 // ✅ Update Guruji online status
 app.post('/api/gurujis/:gurujiId/status', async (req, res) => {
     try {
