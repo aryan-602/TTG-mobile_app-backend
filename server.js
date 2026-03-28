@@ -156,22 +156,22 @@ app.post('/api/gurujis/:gurujiId/status', async (req, res) => {
 });
 
 // ✅ TEMP: Seed Guruji data — remove after running once
-app.get('/api/seed/guruji', async (req, res) => {
-    try {
-        await User.findByIdAndUpdate('69b06aada35f4bb87f416d6d', {
-            experience: '12 Years Experience',
-            specializations: 'Vedic, Numerology',
-            pricePerMin: 15,
-            isFree: false,
-            isOnline: true,
-            rating: 4.8,
-            totalConsultations: 1240,
-        });
-        res.json({ success: true, message: 'Guruji seeded!' });
-    } catch (e) {
-        res.json({ error: e.message });
-    }
-});
+// app.get('/api/seed/guruji', async (req, res) => {
+//     try {
+//         await User.findByIdAndUpdate('69b06aada35f4bb87f416d6d', {
+//             experience: '12 Years Experience',
+//             specializations: 'Vedic, Numerology',
+//             pricePerMin: 15,
+//             isFree: false,
+//             isOnline: true,
+//             rating: 4.8,
+//             totalConsultations: 1240,
+//         });
+//         res.json({ success: true, message: 'Guruji seeded!' });
+//     } catch (e) {
+//         res.json({ error: e.message });
+//     }
+// });
 
 // ✅ Test balance route
 app.get('/api/test/balance/:userId', async (req, res) => {
