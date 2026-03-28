@@ -6,6 +6,14 @@ const userSchema = new mongoose.Schema({
     password: { type: String, required: false },
     walletBalance: { type: Number, default: 0 },
     role: { type: String, enum: ['user', 'guruji'], default: 'user' },
+    // Guruji-specific fields
+    experience: { type: String, default: '' },
+    specializations: { type: String, default: '' },
+    pricePerMin: { type: Number, default: 0 },
+    isFree: { type: Boolean, default: false },
+    isOnline: { type: Boolean, default: false },
+    rating: { type: Number, default: 0 },
+    totalConsultations: { type: Number, default: 0 },
     createdAt: { type: Date, default: Date.now },
 });
 

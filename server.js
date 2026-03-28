@@ -42,8 +42,33 @@ app.get('/', (req, res) => {
     res.send('Talk to Guruji API is running...');
 });
 
-const User = require('./src/models/userModel');
-app.get('/api/test/balance/:userId', async (req, res) => {
+// const User = require('./src/models/userModel');
+// app.get('/api/test/balance/:userId', async (req, res) => {
+    const User = require('./src/models/userModel');
+
+// ✅ Get all Gurujis
+app.get('/api/gurujis', async (req, res) => {
+    try {
+        const gurujis = await User.find({ role: 'guruji' })
+            .select('_id name experience specializations pricePerMin isFree isOnline rating totalConsultations')
+            .sort({ rating: -1 });
+        res.json({ success: true, gurujis });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ✅ Update Guruji online status
+app.post('/api/gurujis/:gurujiId/status', async (req, res) => {
+    try {
+        const { isOnline } = req.body;
+        await User.findByIdAndUpdate(req.params.gurujiId, { isOnline });
+        res.json({ success: true });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
     try {
         const user = await User.findById(req.params.userId);
         if (!user) return res.json({ error: 'User not found' });
