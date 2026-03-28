@@ -1,0 +1,60 @@
+require('dotenv').config();
+const express = require('express');
+const http = require('http');
+const cors = require('cors');
+const helmet = require('helmet');
+const morgan = require('morgan');
+const { Server } = require('socket.io');
+
+const connectDB = require('./src/config/db');
+
+// Initialize Express
+const app = express();
+const server = http.createServer(app);
+
+// Connect to Database
+connectDB();
+
+// Middlewares
+app.use(helmet());
+app.use(cors());
+app.use(express.json());
+app.use(morgan('dev'));
+
+// Initialize Socket.io
+const io = new Server(server, {
+    cors: {
+        origin: '*', // For mobile apps, adjust accordingly
+        methods: ['GET', 'POST']
+    }
+});
+
+// Import Socket Logic
+const chatSocket = require('./src/sockets/chatSocket');
+chatSocket(io);
+
+// Import Routes
+const paymentRoutes = require('./src/routes/paymentRoutes');
+app.use('/api/payments', paymentRoutes);
+
+// Basic Route
+app.get('/', (req, res) => {
+    res.send('Talk to Guruji API is running...');
+});
+
+const User = require('./src/models/userModel');
+app.get('/api/test/balance/:userId', async (req, res) => {
+    try {
+        const user = await User.findById(req.params.userId);
+        if (!user) return res.json({ error: 'User not found' });
+        res.json({ name: user.name, walletBalance: user.walletBalance });
+    } catch (e) {
+        res.json({ error: e.message });
+    }
+});
+
+// Start Server
+const PORT = process.env.PORT || 5000;
+server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server running in ${process.env.NODE_ENV} mode on port ${PORT}`);
+});
