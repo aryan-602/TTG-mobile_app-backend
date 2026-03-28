@@ -231,6 +231,43 @@ app.get('/api/guruji/:gurujiId/history', async (req, res) => {
     }
 });
 
+// ✅ User consultation history
+app.get('/api/user/:userId/history', async (req, res) => {
+    try {
+        const Transaction = require('./src/models/transactionModel');
+        const transactions = await Transaction.find({
+            userId: req.params.userId,
+            reason: 'chat_with_guruji'
+        }).populate('gurujiId', 'name').sort({ timestamp: -1 });
+
+        const sessionMap = {};
+        for (const tx of transactions) {
+            const date = new Date(tx.timestamp).toLocaleDateString('en-IN');
+            const gurujiName = tx.gurujiId?.name || 'Guruji';
+            const key = `${tx.gurujiId?._id}_${date}`;
+            if (!sessionMap[key]) {
+                sessionMap[key] = {
+                    gurujiName,
+                    date,
+                    durationMins: 0,
+                    totalSpent: 0,
+                };
+            }
+            sessionMap[key].durationMins += 1;
+            sessionMap[key].totalSpent += tx.amount;
+        }
+
+        const sessions = Object.values(sessionMap).map(s => ({
+            ...s,
+            duration: `${s.durationMins} min`,
+        }));
+
+        res.json({ success: true, sessions });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
 // ✅ Update Guruji online status
 app.post('/api/gurujis/:gurujiId/status', async (req, res) => {
     try {
