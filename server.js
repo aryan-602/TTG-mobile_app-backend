@@ -221,7 +221,8 @@ app.get('/api/guruji/:gurujiId/history', async (req, res) => {
 
         const sessions = Object.values(sessionMap).map(s => ({
             ...s,
-            duration: '${s.durationMins} min',
+            //duration: '${s.durationMins} min',
+            duration: `${s.durationMins} min`,
         }));
 
         res.json({ success: true, sessions });
