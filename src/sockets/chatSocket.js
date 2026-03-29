@@ -291,7 +291,7 @@ const chatSocket = (io) => {
                     return;
                 }
 
-                if (user.walletBalance < 5) {
+                if (user.walletBalance < 15) {
                     socket.emit('chat_ended', 'Insufficient balance.');
                     return;
                 }
@@ -308,7 +308,7 @@ const chatSocket = (io) => {
                     try {
                         const updatedUser = await User.findById(userId);
 
-                        if (!updatedUser || updatedUser.walletBalance < 5) {
+                        if (!updatedUser || updatedUser.walletBalance < 15) {
                             io.to(room).emit('chat_ended', 'Insufficient balance. Please recharge your wallet.');
                             clearInterval(timer);
                             activeChats.delete(room);
@@ -316,13 +316,13 @@ const chatSocket = (io) => {
                             return;
                         }
 
-                        updatedUser.walletBalance -= 5;
+                        updatedUser.walletBalance -= 15;
                         await updatedUser.save();
 
                         await Transaction.create({
                             userId,
                             gurujiId,
-                            amount: 5,
+                            amount: 15,
                             type: 'debit',
                             reason: 'chat_with_guruji'
                         });
