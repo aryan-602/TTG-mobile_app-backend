@@ -268,6 +268,50 @@ app.get('/api/user/:userId/history', async (req, res) => {
     }
 });
 
+// ✅ Get user profile
+app.get('/api/user/:userId', async (req, res) => {
+    try {
+        const user = await User.findById(req.params.userId)
+            .select('name email walletBalance');
+        res.json({ success: true, user });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ✅ Update user profile
+app.put('/api/user/:userId', async (req, res) => {
+    try {
+        const { name, email } = req.body;
+        const user = await User.findByIdAndUpdate(
+            req.params.userId,
+            { name, email },
+            { new: true }
+        );
+        res.json({ success: true, user });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ✅ Update Guruji profile
+app.put('/api/guruji/:gurujiId', async (req, res) => {
+    try {
+        const { name, experience, specializations, pricePerMin } = req.body;
+        const guruji = await User.findByIdAndUpdate(
+            req.params.gurujiId,
+            { name, experience, specializations, pricePerMin },
+            { new: true }
+        );
+        res.json({ success: true, guruji });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ✅ Update Guruji online status
+app.post('/api/gurujis/:gurujiId/status', async (req, res) => {
+
 // ✅ Update Guruji online status
 app.post('/api/gurujis/:gurujiId/status', async (req, res) => {
     try {
