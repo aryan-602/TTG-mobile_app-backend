@@ -291,7 +291,10 @@ const chatSocket = (io) => {
                     return;
                 }
 
-                if (user.walletBalance < 15) {
+                const guruji = await User.findById(gurujiId).select('pricePerMin');
+                const ratePerMin = (guruji && guruji.pricePerMin > 0) ? guruji.pricePerMin : 15;
+
+                if (user.walletBalance < ratePerMin) {
                     socket.emit('chat_ended', 'Insufficient balance.');
                     return;
                 }
@@ -302,13 +305,13 @@ const chatSocket = (io) => {
                 }
 
                 socketRooms.set(socket.id, { room, userId, gurujiId });
-                console.log(`💰 Billing started for room ${room}`);
+                console.log(`💰 Billing started for room ${room} at ₹${ratePerMin}/min`);
 
                 const timer = setInterval(async () => {
                     try {
                         const updatedUser = await User.findById(userId);
 
-                        if (!updatedUser || updatedUser.walletBalance < 15) {
+                        if (!updatedUser || updatedUser.walletBalance < ratePerMin) {
                             io.to(room).emit('chat_ended', 'Insufficient balance. Please recharge your wallet.');
                             clearInterval(timer);
                             activeChats.delete(room);
@@ -316,19 +319,19 @@ const chatSocket = (io) => {
                             return;
                         }
 
-                        updatedUser.walletBalance -= 15;
+                        updatedUser.walletBalance -= ratePerMin;
                         await updatedUser.save();
 
                         await Transaction.create({
                             userId,
                             gurujiId,
-                            amount: 15,
+                            amount: ratePerMin,
                             type: 'debit',
                             reason: 'chat_with_guruji'
                         });
 
                         io.to(room).emit('balance_update', updatedUser.walletBalance);
-                        console.log(`💸 Deducted 5 from ${userId}. Remaining: ${updatedUser.walletBalance}`);
+                        console.log(`💸 Deducted ₹${ratePerMin} from ${userId}. Remaining: ${updatedUser.walletBalance}`);
 
                     } catch (err) {
                         console.error('Billing error:', err.message);

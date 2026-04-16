@@ -121,6 +121,26 @@ app.get('/', (req, res) => {
     res.send('Talk to Guruji API is running...');
 });
 
+// ✅ Login by phone number — returns userId, name, role
+app.post('/api/auth/login', async (req, res) => {
+    try {
+        const { phone, role } = req.body;
+        if (!phone) return res.status(400).json({ success: false, error: 'Phone number required' });
+
+        const query = { phone };
+        if (role) query.role = role;
+
+        const user = await User.findOne(query).select('_id name role');
+        if (!user) {
+            return res.status(404).json({ success: false, error: 'No account found for this number. Please contact support.' });
+        }
+
+        res.json({ success: true, userId: user._id.toString(), name: user.name, role: user.role });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
 // ✅ Get all Gurujis
 app.get('/api/gurujis', async (req, res) => {
     try {
@@ -228,24 +248,37 @@ app.get('/api/guruji/:gurujiId/history', async (req, res) => {
             reason: 'chat_with_guruji'
         }).populate('userId', 'name').sort({ timestamp: -1 });
 
-        const sessionMap = {};
-        for (const tx of transactions) {
-            const date = new Date(tx.timestamp).toLocaleDateString('en-IN');
-            const userName = tx.userId?.name || 'Unknown User';
-            const key = `${tx.userId?._id}_${date}`;
-            if (!sessionMap[key]) {
-                sessionMap[key] = { name: userName, type: 'Chat', date, durationMins: 0, earning: 0 };
+        // Sort ascending by time to group consecutive transactions
+        const sortedTx = [...transactions].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+        const sessions = [];
+        const activeSession = {}; // userId → { sessionIndex, lastTimestamp }
+
+        for (const tx of sortedTx) {
+            const userId = tx.userId?._id?.toString() || 'unknown';
+            const txTime = new Date(tx.timestamp).getTime();
+            const prev = activeSession[userId];
+
+            if (!prev || txTime - prev.lastTimestamp > 10 * 60 * 1000) {
+                sessions.push({
+                    name: tx.userId?.name || 'Unknown User',
+                    type: 'Chat',
+                    date: new Date(tx.timestamp).toLocaleDateString('en-IN'),
+                    durationMins: 1,
+                    earning: tx.amount,
+                });
+                activeSession[userId] = { sessionIndex: sessions.length - 1, lastTimestamp: txTime };
+            } else {
+                sessions[prev.sessionIndex].durationMins += 1;
+                sessions[prev.sessionIndex].earning += tx.amount;
+                activeSession[userId] = { ...prev, lastTimestamp: txTime };
             }
-            sessionMap[key].durationMins += 1;
-            sessionMap[key].earning += tx.amount;
         }
 
-        const sessions = Object.values(sessionMap).map(s => ({
-            ...s,
-            duration: `${s.durationMins} min`,
-        }));
+        const result = sessions
+            .reverse() // newest first
+            .map(s => ({ ...s, duration: `${s.durationMins} min` }));
 
-        res.json({ success: true, sessions });
+        res.json({ success: true, sessions: result });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
     }
@@ -260,29 +293,210 @@ app.get('/api/user/:userId/history', async (req, res) => {
             reason: 'chat_with_guruji'
         }).populate('gurujiId', 'name').sort({ timestamp: -1 });
 
-        const sessionMap = {};
-        for (const tx of transactions) {
-            const date = new Date(tx.timestamp).toLocaleDateString('en-IN');
-            const gurujiName = tx.gurujiId?.name || 'Guruji';
-            const key = `${tx.gurujiId?._id}_${date}`;
-            if (!sessionMap[key]) {
-                sessionMap[key] = { gurujiName, date, durationMins: 0, totalSpent: 0 };
+        const sortedTx = [...transactions].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+        const sessions = [];
+        const activeSession = {}; // gurujiId → { sessionIndex, lastTimestamp }
+
+        for (const tx of sortedTx) {
+            const gurujiId = tx.gurujiId?._id?.toString() || 'unknown';
+            const txTime = new Date(tx.timestamp).getTime();
+            const prev = activeSession[gurujiId];
+
+            if (!prev || txTime - prev.lastTimestamp > 10 * 60 * 1000) {
+                sessions.push({
+                    gurujiName: tx.gurujiId?.name || 'Guruji',
+                    date: new Date(tx.timestamp).toLocaleDateString('en-IN'),
+                    durationMins: 1,
+                    totalSpent: tx.amount,
+                });
+                activeSession[gurujiId] = { sessionIndex: sessions.length - 1, lastTimestamp: txTime };
+            } else {
+                sessions[prev.sessionIndex].durationMins += 1;
+                sessions[prev.sessionIndex].totalSpent += tx.amount;
+                activeSession[gurujiId] = { ...prev, lastTimestamp: txTime };
             }
-            sessionMap[key].durationMins += 1;
-            sessionMap[key].totalSpent += tx.amount;
         }
 
-        const sessions = Object.values(sessionMap).map(s => ({
-            ...s,
-            duration: `${s.durationMins} min`,
-        }));
+        const result = sessions
+            .reverse()
+            .map(s => ({ ...s, duration: `${s.durationMins} min` }));
 
-        res.json({ success: true, sessions });
+        res.json({ success: true, sessions: result });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
     }
 });
 
+// ─────────────────────────────────────────────
+// ✅ REVIEWS & RATINGS
+// ─────────────────────────────────────────────
+
+// Submit or update a review
+app.post('/api/review', async (req, res) => {
+    try {
+        const Review = require('./src/models/reviewModel');
+        const { userId, gurujiId, rating, comment } = req.body;
+        if (!userId || !gurujiId || !rating) {
+            return res.status(400).json({ success: false, error: 'userId, gurujiId and rating are required' });
+        }
+
+        // Upsert: one review per user per guruji
+        await Review.findOneAndUpdate(
+            { userId, gurujiId },
+            { rating, comment: comment || '' },
+            { upsert: true, new: true }
+        );
+
+        // Recalculate guruji's average rating
+        const allReviews = await Review.find({ gurujiId });
+        const avg = allReviews.reduce((sum, r) => sum + r.rating, 0) / allReviews.length;
+        await User.findByIdAndUpdate(gurujiId, {
+            rating: Math.round(avg * 10) / 10,
+            totalConsultations: allReviews.length,
+        });
+
+        res.json({ success: true });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// Get reviews for a guruji
+app.get('/api/guruji/:gurujiId/reviews', async (req, res) => {
+    try {
+        const Review = require('./src/models/reviewModel');
+        const reviews = await Review.find({ gurujiId: req.params.gurujiId })
+            .populate('userId', 'name')
+            .sort({ createdAt: -1 })
+            .limit(20);
+        res.json({ success: true, reviews });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ─────────────────────────────────────────────
+// ✅ EXOTEL OTP
+// ─────────────────────────────────────────────
+
+const otpStore = new Map(); // phone → { otp, expiry }
+
+app.post('/api/auth/send-otp', async (req, res) => {
+    try {
+        const { phone } = req.body;
+        if (!phone || phone.length < 10) {
+            return res.status(400).json({ success: false, error: 'Valid phone number required' });
+        }
+
+        const otp = Math.floor(100000 + Math.random() * 900000).toString();
+        otpStore.set(phone, { otp, expiry: Date.now() + 5 * 60 * 1000 }); // 5 min expiry
+
+        const sid      = process.env.EXOTEL_SID;
+        const apiKey   = process.env.EXOTEL_API_KEY;
+        const apiToken = process.env.EXOTEL_API_TOKEN;
+        const from     = process.env.EXOTEL_VIRTUAL_NUMBER;
+
+        const auth    = Buffer.from(`${apiKey}:${apiToken}`).toString('base64');
+        const message = `Your TalkToGuruji OTP is ${otp}. Valid for 5 minutes. Do not share with anyone.`;
+
+        const params  = new URLSearchParams();
+        params.append('From', from);
+        params.append('To', `0${phone}`);
+        params.append('Body', message);
+
+        const response = await fetch(
+            `https://api.exotel.com/v1/Accounts/${sid}/Sms/send.json`,
+            {
+                method: 'POST',
+                headers: {
+                    Authorization: `Basic ${auth}`,
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                },
+                body: params.toString(),
+            }
+        );
+
+        if (!response.ok) {
+            const txt = await response.text();
+            console.error('Exotel error:', txt);
+            return res.status(500).json({ success: false, error: 'Failed to send OTP' });
+        }
+
+        console.log(`📱 OTP ${otp} sent to ${phone}`);
+        res.json({ success: true, message: 'OTP sent' });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+app.post('/api/auth/verify-otp', async (req, res) => {
+    try {
+        const { phone, otp, role } = req.body;
+        const stored = otpStore.get(phone);
+
+        if (!stored) {
+            return res.status(400).json({ success: false, error: 'OTP not requested or expired. Please resend.' });
+        }
+        if (Date.now() > stored.expiry) {
+            otpStore.delete(phone);
+            return res.status(400).json({ success: false, error: 'OTP expired. Please request a new one.' });
+        }
+        if (stored.otp !== otp) {
+            return res.status(400).json({ success: false, error: 'Incorrect OTP. Please try again.' });
+        }
+
+        otpStore.delete(phone);
+
+        // Look up user by phone
+        const query = { phone };
+        if (role) query.role = role;
+        const user = await User.findOne(query).select('_id name role');
+
+        if (!user) {
+            return res.status(404).json({ success: false, error: 'No account found for this number. Please contact support.' });
+        }
+
+        res.json({ success: true, userId: user._id.toString(), name: user.name, role: user.role });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ─────────────────────────────────────────────
+// ✅ AGORA TOKEN (Voice + Video Calls)
+// ─────────────────────────────────────────────
+
+app.post('/api/call/token', async (req, res) => {
+    try {
+        const { channelName, userId, role } = req.body;
+        const appId          = process.env.AGORA_APP_ID;
+        const appCertificate = process.env.AGORA_APP_CERTIFICATE;
+
+        if (!appId) return res.status(500).json({ success: false, error: 'Agora App ID not configured' });
+
+        // If no certificate yet, return App ID only (works in Agora testing mode)
+        if (!appCertificate || appCertificate === 'YOUR_APP_CERTIFICATE_HERE') {
+            console.warn('⚠️  Agora App Certificate not set — running in testing mode (no token)');
+            return res.json({ success: true, token: null, appId, channelName });
+        }
+
+        const { RtcTokenBuilder, RtcRole } = require('agora-token');
+        const agoraRole   = role === 'publisher' ? RtcRole.PUBLISHER : RtcRole.SUBSCRIBER;
+        const expireTime  = 3600; // 1 hour
+        const currentTime = Math.floor(Date.now() / 1000);
+        const privilegeExpire = currentTime + expireTime;
+
+        const token = RtcTokenBuilder.buildTokenWithUid(
+            appId, appCertificate, channelName, 0, agoraRole, privilegeExpire
+        );
+
+        res.json({ success: true, token, appId, channelName });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ─────────────────────────────────────────────
 // ✅ Test balance route
 app.get('/api/test/balance/:userId', async (req, res) => {
     try {
