@@ -379,17 +379,29 @@ app.get('/api/guruji/:gurujiId/reviews', async (req, res) => {
 // ✅ EXOTEL OTP
 // ─────────────────────────────────────────────
 
-const otpStore = new Map(); // phone → { otp, expiry }
+// OTP stored in MongoDB so it survives server restarts
+const otpSchema = new (require('mongoose').Schema)({
+    phone: { type: String, required: true, unique: true },
+    otp:   { type: String, required: true },
+    expiry: { type: Date, required: true },
+});
+const OtpModel = require('mongoose').models.Otp || require('mongoose').model('Otp', otpSchema);
 
 app.post('/api/auth/send-otp', async (req, res) => {
     try {
-        const { phone } = req.body;
+        let { phone } = req.body;
         if (!phone || phone.length < 10) {
             return res.status(400).json({ success: false, error: 'Valid phone number required' });
         }
+        // Normalize: strip +91 or leading 0, keep 10 digits
+        phone = phone.replace(/^\+91/, '').replace(/^0/, '').trim();
 
         const otp = Math.floor(100000 + Math.random() * 900000).toString();
-        otpStore.set(phone, { otp, expiry: Date.now() + 5 * 60 * 1000 }); // 5 min expiry
+        await OtpModel.findOneAndUpdate(
+            { phone },
+            { otp, expiry: new Date(Date.now() + 5 * 60 * 1000) },
+            { upsert: true }
+        );
 
         const sid      = process.env.EXOTEL_SID;
         const apiKey   = process.env.EXOTEL_API_KEY;
@@ -431,26 +443,28 @@ app.post('/api/auth/send-otp', async (req, res) => {
 
 app.post('/api/auth/verify-otp', async (req, res) => {
     try {
-        const { phone, otp, role } = req.body;
-        const stored = otpStore.get(phone);
+        let { phone, otp, role } = req.body;
+        // Normalize phone
+        phone = phone.replace(/^\+91/, '').replace(/^0/, '').trim();
 
-        if (!stored) {
-            return res.status(400).json({ success: false, error: 'OTP not requested or expired. Please resend.' });
-        }
-        if (Date.now() > stored.expiry) {
-            otpStore.delete(phone);
-            return res.status(400).json({ success: false, error: 'OTP expired. Please request a new one.' });
-        }
-        // Allow test OTP 123456 in development/testing
         const isTestOtp = otp === '123456';
-        if (!isTestOtp && stored.otp !== otp) {
-            return res.status(400).json({ success: false, error: 'Incorrect OTP. Please try again.' });
+        if (!isTestOtp) {
+            const stored = await OtpModel.findOne({ phone });
+            if (!stored) {
+                return res.status(400).json({ success: false, error: 'OTP not requested or expired. Please resend.' });
+            }
+            if (new Date() > stored.expiry) {
+                await OtpModel.deleteOne({ phone });
+                return res.status(400).json({ success: false, error: 'OTP expired. Please request a new one.' });
+            }
+            if (stored.otp !== otp) {
+                return res.status(400).json({ success: false, error: 'Incorrect OTP. Please try again.' });
+            }
+            await OtpModel.deleteOne({ phone });
         }
 
-        otpStore.delete(phone);
-
-        // Look up user by phone + role
-        const query = { phone };
+        // Look up user by phone + role (check both with and without +91)
+        const query = { phone: { $in: [phone, `+91${phone}`] } };
         if (role) query.role = role;
         let user = await User.findOne(query).select('_id name role');
 
