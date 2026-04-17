@@ -518,6 +518,11 @@ app.post('/api/call/token', async (req, res) => {
 
 // ─────────────────────────────────────────────
 // ✅ Test balance route
+app.get('/api/test/gurujis', async (req, res) => {
+    const gurujis = await User.find({ role: 'guruji' }).select('name phone role');
+    res.json(gurujis);
+});
+
 app.get('/api/test/balance/:userId', async (req, res) => {
     try {
         const user = await User.findById(req.params.userId);
