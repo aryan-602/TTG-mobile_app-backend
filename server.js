@@ -523,6 +523,15 @@ app.get('/api/test/gurujis', async (req, res) => {
     res.json(gurujis);
 });
 
+app.get('/api/test/fix-guruji-phone/:phone', async (req, res) => {
+    const result = await User.findOneAndUpdate(
+        { role: 'guruji' },
+        { $set: { phone: req.params.phone } },
+        { new: true }
+    ).select('name phone role');
+    res.json(result);
+});
+
 app.get('/api/test/balance/:userId', async (req, res) => {
     try {
         const user = await User.findById(req.params.userId);
