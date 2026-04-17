@@ -352,6 +352,13 @@ const chatSocket = (io) => {
                 activeChats.delete(room);
                 console.log(`🛑 Chat manually ended for room ${room}`);
             }
+            io.to(room).emit('chat_ended', { reason: 'Session ended by participant' });
+        });
+
+        socket.on('incoming_call', (data) => {
+            const { gurujiId, userId, userName, callType, channelName, token } = data;
+            io.to(`guruji_${gurujiId}`).emit('incoming_call', { userId, userName, callType, channelName, token });
+            console.log(`📞 ${callType} call from ${userName} to guruji ${gurujiId}`);
         });
 
         socket.on('send_message', async (data) => {
