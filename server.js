@@ -459,7 +459,7 @@ app.post('/api/auth/verify-otp', async (req, res) => {
             if (role === 'guruji') {
                 return res.status(404).json({ success: false, error: 'No Guruji account found for this number. Please contact support.' });
             }
-            user = await User.create({ phone, name: 'User', role: 'user', walletBalance: 0 });
+            user = await User.create({ phone, name: 'User', role: 'user', walletBalance: 0, email: `${phone}@talktoguru.app` });
         }
 
         res.json({ success: true, userId: user._id.toString(), name: user.name, role: user.role });
