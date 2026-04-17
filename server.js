@@ -523,6 +523,11 @@ app.get('/api/test/gurujis', async (req, res) => {
     res.json(gurujis);
 });
 
+app.get('/api/test/users', async (req, res) => {
+    const users = await User.find({ role: 'user' }).select('name phone walletBalance');
+    res.json(users);
+});
+
 app.get('/api/test/topup/:userId/:amount', async (req, res) => {
     const user = await User.findByIdAndUpdate(
         req.params.userId,
