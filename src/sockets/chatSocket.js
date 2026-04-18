@@ -191,6 +191,7 @@ const Transaction = require('../models/transactionModel');
 const chatSocket = (io) => {
     const activeChats = new Map();
     const socketRooms = new Map();
+    const pendingCalls = new Map(); // gurujiId → call data (if Guruji not yet connected)
 
     io.on('connection', (socket) => {
         console.log(`Socket connected: ${socket.id}`);
@@ -259,6 +260,13 @@ const chatSocket = (io) => {
         socket.on('register_guruji', ({ gurujiId }) => {
             socket.join(`guruji_${gurujiId}`);
             console.log(`✅ Guruji ${gurujiId} is online and waiting`);
+            // Forward any call that arrived while Guruji was reconnecting
+            if (pendingCalls.has(gurujiId)) {
+                const pending = pendingCalls.get(gurujiId);
+                socket.emit('incoming_call', pending);
+                pendingCalls.delete(gurujiId);
+                console.log(`📞 Forwarded pending ${pending.callType} call to guruji ${gurujiId}`);
+            }
         });
 
         // Guruji accepts the request
@@ -357,8 +365,15 @@ const chatSocket = (io) => {
 
         socket.on('incoming_call', (data) => {
             const { gurujiId, userId, userName, callType, channelName, token } = data;
-            io.to(`guruji_${gurujiId}`).emit('incoming_call', { userId, userName, callType, channelName, token });
-            console.log(`📞 ${callType} call from ${userName} to guruji ${gurujiId}`);
+            const gurujiRoom = io.sockets.adapter.rooms.get(`guruji_${gurujiId}`);
+            if (!gurujiRoom || gurujiRoom.size === 0) {
+                // Guruji not yet connected/registered — store and forward when they reconnect
+                pendingCalls.set(gurujiId, { userId, userName, callType, channelName, token });
+                console.log(`⏳ Guruji ${gurujiId} not connected — storing pending ${callType} call`);
+            } else {
+                io.to(`guruji_${gurujiId}`).emit('incoming_call', { userId, userName, callType, channelName, token });
+                console.log(`📞 ${callType} call from ${userName} to guruji ${gurujiId}`);
+            }
         });
 
         socket.on('send_message', async (data) => {
