@@ -300,41 +300,59 @@ app.get('/api/guruji/:gurujiId/history', async (req, res) => {
     }
 });
 
-// ✅ User consultation history
+// ✅ User consultation history (chat + voice + video calls)
 app.get('/api/user/:userId/history', async (req, res) => {
     try {
         const Transaction = require('./src/models/transactionModel');
+        const CallSession  = require('./src/models/callSessionModel');
+        const userId = req.params.userId;
+
+        // --- Chat sessions ---
         const transactions = await Transaction.find({
-            userId: req.params.userId,
+            userId,
             reason: 'chat_with_guruji'
-        }).populate('gurujiId', 'name').sort({ timestamp: -1 });
+        }).populate('gurujiId', 'name').sort({ timestamp: 1 });
 
-        const sortedTx = [...transactions].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-        const sessions = [];
-        const activeSession = {}; // gurujiId → { sessionIndex, lastTimestamp }
-
-        for (const tx of sortedTx) {
-            const gurujiId = tx.gurujiId?._id?.toString() || 'unknown';
+        const chatSessions = [];
+        const activeSession = {};
+        for (const tx of transactions) {
+            const gId = tx.gurujiId?._id?.toString() || 'unknown';
             const txTime = new Date(tx.timestamp).getTime();
-            const prev = activeSession[gurujiId];
-
+            const prev = activeSession[gId];
             if (!prev || txTime - prev.lastTimestamp > 10 * 60 * 1000) {
-                sessions.push({
+                chatSessions.push({
                     gurujiName: tx.gurujiId?.name || 'Guruji',
+                    type: 'Chat',
                     date: new Date(tx.timestamp).toLocaleDateString('en-IN'),
+                    sortDate: new Date(tx.timestamp),
                     durationMins: 1,
                     totalSpent: tx.amount,
                 });
-                activeSession[gurujiId] = { sessionIndex: sessions.length - 1, lastTimestamp: txTime };
+                activeSession[gId] = { sessionIndex: chatSessions.length - 1, lastTimestamp: txTime };
             } else {
-                sessions[prev.sessionIndex].durationMins += 1;
-                sessions[prev.sessionIndex].totalSpent += tx.amount;
-                activeSession[gurujiId] = { ...prev, lastTimestamp: txTime };
+                chatSessions[prev.sessionIndex].durationMins += 1;
+                chatSessions[prev.sessionIndex].totalSpent += tx.amount;
+                activeSession[gId] = { ...prev, lastTimestamp: txTime };
             }
         }
 
-        const result = sessions
-            .reverse()
+        // --- Call sessions ---
+        const callDocs = await CallSession.find({ userId })
+            .populate('gurujiId', 'name')
+            .sort({ startedAt: -1 });
+
+        const callSessions = callDocs.map(cs => ({
+            gurujiName: cs.gurujiId?.name || 'Guruji',
+            type: cs.callType === 'video' ? 'Video Call' : 'Voice Call',
+            date: new Date(cs.startedAt).toLocaleDateString('en-IN'),
+            sortDate: new Date(cs.startedAt),
+            durationMins: cs.durationMins,
+            totalSpent: cs.totalCost,
+        }));
+
+        // Merge and sort newest first
+        const result = [...chatSessions, ...callSessions]
+            .sort((a, b) => new Date(b.sortDate) - new Date(a.sortDate))
             .map(s => ({ ...s, duration: `${s.durationMins} min` }));
 
         res.json({ success: true, sessions: result });
