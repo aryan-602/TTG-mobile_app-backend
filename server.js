@@ -109,8 +109,21 @@ const io = new Server(server, {
     cors: { origin: '*', methods: ['GET', 'POST'] }
 });
 
+// Firebase Admin — graceful fail if no service account file
+let admin = null;
+try {
+    admin = require('firebase-admin');
+    admin.initializeApp({
+        credential: admin.credential.cert(require('./firebase-service-account.json')),
+    });
+    console.log('✅ Firebase Admin initialized');
+} catch (e) {
+    admin = null;
+    console.warn('⚠️  Firebase Admin not initialized (no service account):', e.message);
+}
+
 const chatSocket = require('./src/sockets/chatSocket');
-chatSocket(io);
+chatSocket(io, admin);
 
 const paymentRoutes = require('./src/routes/paymentRoutes');
 app.use('/api/payments', paymentRoutes);
@@ -145,7 +158,7 @@ app.post('/api/auth/login', async (req, res) => {
 app.get('/api/gurujis', async (req, res) => {
     try {
         const gurujis = await User.find({ role: 'guruji' })
-            .select('_id name experience specializations pricePerMin isFree isOnline rating totalConsultations')
+            .select('_id name experience specializations pricePerMin voiceCallRate videoCallRate isFree isOnline rating totalConsultations')
             .sort({ rating: -1 });
         res.json({ success: true, gurujis });
     } catch (e) {
@@ -182,10 +195,13 @@ app.put('/api/user/:userId', async (req, res) => {
 // ✅ Update Guruji profile
 app.put('/api/guruji/:gurujiId', async (req, res) => {
     try {
-        const { name, experience, specializations, pricePerMin } = req.body;
+        const { name, experience, specializations, pricePerMin, voiceCallRate, videoCallRate } = req.body;
+        const update = { name, experience, specializations, pricePerMin };
+        if (voiceCallRate !== undefined) update.voiceCallRate = voiceCallRate;
+        if (videoCallRate !== undefined) update.videoCallRate = videoCallRate;
         const guruji = await User.findByIdAndUpdate(
             req.params.gurujiId,
-            { name, experience, specializations, pricePerMin },
+            update,
             { new: true }
         );
         res.json({ success: true, guruji });
@@ -403,38 +419,35 @@ app.post('/api/auth/send-otp', async (req, res) => {
             { upsert: true }
         );
 
-        const sid      = process.env.EXOTEL_SID;
-        const apiKey   = process.env.EXOTEL_API_KEY;
-        const apiToken = process.env.EXOTEL_API_TOKEN;
-        const from     = process.env.EXOTEL_VIRTUAL_NUMBER;
+        // // ── Exotel SMS (commented out until credentials are verified) ──
+        // const sid      = process.env.EXOTEL_SID;
+        // const apiKey   = process.env.EXOTEL_API_KEY;
+        // const apiToken = process.env.EXOTEL_API_TOKEN;
+        // const from     = process.env.EXOTEL_VIRTUAL_NUMBER;
+        // const auth    = Buffer.from(`${apiKey}:${apiToken}`).toString('base64');
+        // const message = `Your TalkToGuruji OTP is ${otp}. Valid for 5 minutes. Do not share with anyone.`;
+        // const params  = new URLSearchParams();
+        // params.append('From', from);
+        // params.append('To', `0${phone}`);
+        // params.append('Body', message);
+        // const response = await fetch(
+        //     `https://api.exotel.com/v1/Accounts/${sid}/Sms/send.json`,
+        //     {
+        //         method: 'POST',
+        //         headers: {
+        //             Authorization: `Basic ${auth}`,
+        //             'Content-Type': 'application/x-www-form-urlencoded',
+        //         },
+        //         body: params.toString(),
+        //     }
+        // );
+        // if (!response.ok) {
+        //     const txt = await response.text();
+        //     console.error('Exotel error:', txt);
+        // }
+        // ── End Exotel block ──
 
-        const auth    = Buffer.from(`${apiKey}:${apiToken}`).toString('base64');
-        const message = `Your TalkToGuruji OTP is ${otp}. Valid for 5 minutes. Do not share with anyone.`;
-
-        const params  = new URLSearchParams();
-        params.append('From', from);
-        params.append('To', `0${phone}`);
-        params.append('Body', message);
-
-        const response = await fetch(
-            `https://api.exotel.com/v1/Accounts/${sid}/Sms/send.json`,
-            {
-                method: 'POST',
-                headers: {
-                    Authorization: `Basic ${auth}`,
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                },
-                body: params.toString(),
-            }
-        );
-
-        if (!response.ok) {
-            const txt = await response.text();
-            console.error('Exotel error:', txt);
-            // Fall through — still store OTP so test bypass works
-        }
-
-        console.log(`📱 OTP ${otp} sent to ${phone}`);
+        console.log(`📱 OTP ${otp} stored for ${phone} (SMS bypassed — use 123456 or the stored OTP)`);
         res.json({ success: true, message: 'OTP sent' });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
@@ -447,21 +460,24 @@ app.post('/api/auth/verify-otp', async (req, res) => {
         // Normalize phone
         phone = phone.replace(/^\+91/, '').replace(/^0/, '').trim();
 
-        const isTestOtp = otp === '123456';
-        if (!isTestOtp) {
-            const stored = await OtpModel.findOne({ phone });
-            if (!stored) {
-                return res.status(400).json({ success: false, error: 'OTP not requested or expired. Please resend.' });
-            }
-            if (new Date() > stored.expiry) {
-                await OtpModel.deleteOne({ phone });
-                return res.status(400).json({ success: false, error: 'OTP expired. Please request a new one.' });
-            }
-            if (stored.otp !== otp) {
-                return res.status(400).json({ success: false, error: 'Incorrect OTP. Please try again.' });
-            }
-            await OtpModel.deleteOne({ phone });
-        }
+        // // ── OTP verification bypassed until Exotel credentials are confirmed ──
+        // const isTestOtp = otp === '123456';
+        // if (!isTestOtp) {
+        //     const stored = await OtpModel.findOne({ phone });
+        //     if (!stored) {
+        //         return res.status(400).json({ success: false, error: 'OTP not requested or expired. Please resend.' });
+        //     }
+        //     if (new Date() > stored.expiry) {
+        //         await OtpModel.deleteOne({ phone });
+        //         return res.status(400).json({ success: false, error: 'OTP expired. Please request a new one.' });
+        //     }
+        //     if (stored.otp !== otp) {
+        //         return res.status(400).json({ success: false, error: 'Incorrect OTP. Please try again.' });
+        //     }
+        //     await OtpModel.deleteOne({ phone });
+        // }
+        // ── End OTP check block ──
+        console.log(`🔓 OTP check bypassed for ${phone} (any OTP accepted)`);
 
         // Look up user by phone + role (check both with and without +91)
         const query = { phone: { $in: [phone, `+91${phone}`] } };
@@ -568,6 +584,88 @@ app.get('/api/test/balance/:userId', async (req, res) => {
         res.json({ name: user.name, walletBalance: user.walletBalance });
     } catch (e) {
         res.json({ error: e.message });
+    }
+});
+
+// ✅ Save FCM token for a user/guruji
+app.post('/api/user/fcm-token', async (req, res) => {
+    try {
+        const { userId, token } = req.body;
+        if (!userId || !token) return res.status(400).json({ success: false, error: 'userId and token required' });
+        await User.findByIdAndUpdate(userId, { fcmToken: token });
+        res.json({ success: true });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ✅ Full call + chat history for guruji (sorted by date desc)
+app.get('/api/guruji/:gurujiId/full-history', async (req, res) => {
+    try {
+        const Transaction = require('./src/models/transactionModel');
+        const CallSession  = require('./src/models/callSessionModel');
+        const gurujiId = req.params.gurujiId;
+
+        // --- Chat sessions (same logic as /history) ---
+        const transactions = await Transaction.find({
+            gurujiId,
+            reason: 'chat_with_guruji'
+        }).populate('userId', 'name').sort({ timestamp: 1 });
+
+        const chatSessions = [];
+        const activeChatSession = {};
+        for (const tx of transactions) {
+            const uid = tx.userId?._id?.toString() || 'unknown';
+            const txTime = new Date(tx.timestamp).getTime();
+            const prev = activeChatSession[uid];
+            if (!prev || txTime - prev.lastTimestamp > 10 * 60 * 1000) {
+                chatSessions.push({
+                    name: tx.userId?.name || 'Unknown User',
+                    type: 'Chat',
+                    iconType: 'chat',
+                    date: new Date(tx.timestamp).toLocaleDateString('en-IN'),
+                    sortDate: new Date(tx.timestamp),
+                    durationMins: 1,
+                    earning: tx.amount,
+                });
+                activeChatSession[uid] = { sessionIndex: chatSessions.length - 1, lastTimestamp: txTime };
+            } else {
+                chatSessions[prev.sessionIndex].durationMins += 1;
+                chatSessions[prev.sessionIndex].earning += tx.amount;
+                activeChatSession[uid] = { ...prev, lastTimestamp: txTime };
+            }
+        }
+
+        // --- Call sessions ---
+        const callDocs = await CallSession.find({ gurujiId })
+            .populate('userId', 'name')
+            .sort({ startedAt: -1 });
+
+        const callSessions = callDocs.map(cs => ({
+            name: cs.userId?.name || 'Unknown User',
+            type: cs.callType === 'video' ? 'Video Call' : 'Voice Call',
+            iconType: cs.callType === 'video' ? 'video' : 'voice',
+            date: new Date(cs.startedAt).toLocaleDateString('en-IN'),
+            sortDate: new Date(cs.startedAt),
+            durationMins: cs.durationMins,
+            earning: cs.totalCost,
+        }));
+
+        // Merge, sort newest first
+        const allSessions = [...chatSessions, ...callSessions]
+            .sort((a, b) => new Date(b.sortDate) - new Date(a.sortDate))
+            .map(s => ({
+                name: s.name,
+                type: s.type,
+                iconType: s.iconType,
+                duration: `${s.durationMins} min`,
+                date: s.date,
+                earning: s.earning,
+            }));
+
+        res.json({ success: true, sessions: allSessions });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
     }
 });
 
