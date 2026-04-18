@@ -518,6 +518,21 @@ app.post('/api/call/token', async (req, res) => {
 
 // ─────────────────────────────────────────────
 // ✅ Test balance route
+app.get('/api/test/token-check', async (req, res) => {
+    const appId = process.env.AGORA_APP_ID;
+    const cert  = process.env.AGORA_APP_CERTIFICATE;
+    try {
+        const { RtcTokenBuilder, RtcRole } = require('agora-token');
+        const token = RtcTokenBuilder.buildTokenWithUid(
+            appId, cert, 'test_channel', 0, RtcRole.PUBLISHER,
+            Math.floor(Date.now() / 1000) + 3600
+        );
+        res.json({ appId, certSet: !!cert, token, tokenLength: token?.length });
+    } catch(e) {
+        res.json({ appId, certSet: !!cert, error: e.message });
+    }
+});
+
 app.get('/api/test/gurujis', async (req, res) => {
     const gurujis = await User.find({ role: 'guruji' }).select('name phone role');
     res.json(gurujis);
