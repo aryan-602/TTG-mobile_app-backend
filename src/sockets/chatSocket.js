@@ -257,9 +257,16 @@ const chatSocket = (io) => {
         });
 
         // Guruji registers their personal room to receive requests
-        socket.on('register_guruji', ({ gurujiId }) => {
+        socket.on('register_guruji', async ({ gurujiId }) => {
             socket.join(`guruji_${gurujiId}`);
+            socket.data.gurujiId = gurujiId; // remember for disconnect
             console.log(`✅ Guruji ${gurujiId} is online and waiting`);
+            // Update DB so user list shows correct online status
+            try {
+                await User.findByIdAndUpdate(gurujiId, { isOnline: true });
+            } catch (e) {
+                console.error('Failed to mark guruji online:', e.message);
+            }
             // Forward any call that arrived while Guruji was reconnecting
             if (pendingCalls.has(gurujiId)) {
                 const pending = pendingCalls.get(gurujiId);
@@ -403,8 +410,17 @@ const chatSocket = (io) => {
         });
 
         // Auto cleanup on disconnect
-        socket.on('disconnect', () => {
+        socket.on('disconnect', async () => {
             console.log(`Socket disconnected: ${socket.id}`);
+            // Mark guruji offline in DB when their socket drops
+            if (socket.data.gurujiId) {
+                try {
+                    await User.findByIdAndUpdate(socket.data.gurujiId, { isOnline: false });
+                    console.log(`📴 Guruji ${socket.data.gurujiId} marked offline`);
+                } catch (e) {
+                    console.error('Failed to mark guruji offline:', e.message);
+                }
+            }
             if (socketRooms.has(socket.id)) {
                 const { room } = socketRooms.get(socket.id);
                 if (activeChats.has(room)) {
