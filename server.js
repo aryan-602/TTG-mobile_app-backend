@@ -383,7 +383,9 @@ app.post('/api/review', async (req, res) => {
 
         // Recalculate guruji's average rating
         const allReviews = await Review.find({ gurujiId });
-        const avg = allReviews.reduce((sum, r) => sum + r.rating, 0) / allReviews.length;
+        const avg = allReviews.length > 0
+            ? allReviews.reduce((sum, r) => sum + r.rating, 0) / allReviews.length
+            : 0;
         await User.findByIdAndUpdate(gurujiId, {
             rating: Math.round(avg * 10) / 10,
             totalConsultations: allReviews.length,
