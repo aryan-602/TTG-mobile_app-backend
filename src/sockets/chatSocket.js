@@ -1,197 +1,18 @@
-// const mongoose = require('mongoose');
-// const Message = require('../models/messageModel');
-// const User = require('../models/userModel');
-// const Transaction = require('../models/transactionModel');
-
-// const chatSocket = (io) => {
-//     const activeChats = new Map();
-//     const socketRooms = new Map(); // Track which room each socket belongs to
-
-//     io.on('connection', (socket) => {
-//         console.log(`Socket connected: ${socket.id}`);
-
-//         socket.on('join_chat', async ({ userId, gurujiId }) => {
-//             const room = [userId, gurujiId].sort().join('_');
-//             socket.join(room);
-
-//             if (!mongoose.Types.ObjectId.isValid(userId) || 
-//                 !mongoose.Types.ObjectId.isValid(gurujiId)) {
-//                 console.log(`Special room joined: ${room} (Skipping DB)`);
-//                 return;
-//             }
-
-//             console.log(`User ${userId} joined room ${room}`);
-
-//             const history = await Message.find({
-//                 $or: [
-//                     { senderId: userId, receiverId: gurujiId },
-//                     { senderId: gurujiId, receiverId: userId }
-//                 ]
-//             }).sort({ timestamp: 1 }).limit(50);
-
-//             socket.emit('chat_history', history);
-//         });
-        
-//         // User requests to chat with Guruji
-//         socket.on('request_chat', ({ userId, gurujiId, userName }) => {
-//     const room = [userId, gurujiId].sort().join('_');
-//     console.log(`📨 Chat request from ${userId} to Guruji ${gurujiId}`);
-    
-//     const gurujiRoom = io.sockets.adapter.rooms.get(`guruji_${gurujiId}`);
-//     console.log(`👥 Sockets in guruji room:`, gurujiRoom ? [...gurujiRoom] : 'EMPTY');
-
-//     if (!gurujiRoom || gurujiRoom.size === 0) {
-//         // Guruji is offline - notify user immediately
-//         socket.emit('request_rejected', { reason: 'Guruji is currently offline.' });
-//         console.log(`❌ Guruji ${gurujiId} is offline - rejecting request`);
-//         return;
-//     }
-
-//     io.to(`guruji_${gurujiId}`).emit('incoming_request', {
-//         userId,
-//         userName: userName || 'A User',
-//         room
-//     });
-// });
-
-//         // Guruji registers their personal room to receive requests
-//         socket.on('register_guruji', ({ gurujiId }) => {
-//          socket.join(`guruji_${gurujiId}`);
-//         console.log(`✅ Guruji ${gurujiId} is online and waiting`);
-//         });
-
-//         // Guruji accepts the request
-//         socket.on('accept_request', ({ userId, gurujiId }) => {
-//          const room = [userId, gurujiId].sort().join('_');
-//         console.log(`✅ Guruji accepted request from ${userId}`);
-//         io.to(room).emit('request_accepted', { userId, gurujiId });
-//         });
-
-//         // Guruji rejects the request
-//         socket.on('reject_request', ({ userId, gurujiId }) => {
-//         const room = [userId, gurujiId].sort().join('_');
-//         console.log(`❌ Guruji rejected request from ${userId}`);
-//         io.to(room).emit('request_rejected');
-//         });
-
-//         // Only USER device should emit start_chat
-//         socket.on('start_chat', async ({ userId, gurujiId }) => {
-//             const room = [userId, gurujiId].sort().join('_');
-
-//             if (!mongoose.Types.ObjectId.isValid(userId) || 
-//                 !mongoose.Types.ObjectId.isValid(gurujiId)) {
-//                 return;
-//             }
-
-//             // Verify this is actually the USER (not guruji)
-//             const user = await User.findById(userId);
-//             if (!user || user.role !== 'user') {
-//                 console.log(`Billing rejected - not a user role`);
-//                 return;
-//             }
-
-//             if (user.walletBalance < 5) {
-//                 socket.emit('chat_ended', 'Insufficient balance.');
-//                 return;
-//             }
-
-//             if (activeChats.has(room)) {
-//                 console.log(`Timer already running for room ${room}`);
-//                 return;
-//             }
-
-//             // Track this socket → room mapping for cleanup on disconnect
-//             socketRooms.set(socket.id, { room, userId, gurujiId });
-
-//             console.log(`💰 Billing started for room ${room}`);
-
-//             const timer = setInterval(async () => {
-//                 try {
-//                     const updatedUser = await User.findById(userId);
-
-//                     if (!updatedUser || updatedUser.walletBalance < 5) {
-//                         io.to(room).emit('chat_ended', 'Insufficient balance. Please recharge your wallet.');
-//                         clearInterval(timer);
-//                         activeChats.delete(room);
-//                         console.log(`Chat ended - insufficient balance for ${userId}`);
-//                         return;
-//                     }
-
-//                     updatedUser.walletBalance -= 5;
-//                     await updatedUser.save();
-
-//                     await Transaction.create({
-//                         userId,
-//                         amount: 5,
-//                         type: 'debit',
-//                         reason: 'chat_with_guruji'
-//                     });
-
-//                     io.to(room).emit('balance_update', updatedUser.walletBalance);
-//                     console.log(`💸 Deducted 5 tokens from ${userId}. Remaining: ${updatedUser.walletBalance}`);
-
-//                 } catch (err) {
-//                     console.error('Billing error:', err.message);
-//                 }
-//             }, 60000);
-
-//             activeChats.set(room, timer);
-//         });
-
-//         // Stop billing manually
-//         socket.on('end_chat', ({ userId, gurujiId }) => {
-//             const room = [userId, gurujiId].sort().join('_');
-//             if (activeChats.has(room)) {
-//                 clearInterval(activeChats.get(room));
-//                 activeChats.delete(room);
-//                 console.log(`🛑 Chat manually ended for room ${room}`);
-//             }
-//         });
-
-//         socket.on('send_message', async (data) => {
-//             const { senderId, receiverId, message } = data;
-//             const room = [senderId, receiverId].sort().join('_');
-
-//             if (!mongoose.Types.ObjectId.isValid(senderId) || 
-//                 !mongoose.Types.ObjectId.isValid(receiverId)) {
-//                 const newMessage = { senderId, receiverId, message, timestamp: new Date() };
-//                 io.to(room).emit('receive_message', newMessage);
-//                 return;
-//             }
-
-//             const newMessage = await Message.create({ senderId, receiverId, message });
-//             io.to(room).emit('receive_message', newMessage);
-//         });
-
-//         // Auto cleanup on disconnect
-//         socket.on('disconnect', () => {
-//             console.log(`Socket disconnected: ${socket.id}`);
-
-//             // If this socket had a billing timer, stop it
-//             if (socketRooms.has(socket.id)) {
-//                 const { room } = socketRooms.get(socket.id);
-//                 if (activeChats.has(room)) {
-//                     clearInterval(activeChats.get(room));
-//                     activeChats.delete(room);
-//                     console.log(`🛑 Timer cleared on disconnect for room ${room}`);
-//                 }
-//                 socketRooms.delete(socket.id);
-//             }
-//         });
-//     });
-// };
-
-// module.exports = chatSocket;
-
 const mongoose = require('mongoose');
 const Message = require('../models/messageModel');
 const User = require('../models/userModel');
 const Transaction = require('../models/transactionModel');
+const CallSession = require('../models/callSessionModel');
 
-const chatSocket = (io) => {
+const chatSocket = (io, admin) => {
     const activeChats = new Map();
     const socketRooms = new Map();
     const pendingCalls = new Map(); // gurujiId → call data (if Guruji not yet connected)
+
+    // Active call billing timers: key = call room string
+    const activeCallBilling = new Map();
+    // Map socket.id → call billing data for cleanup on disconnect
+    const socketCallRooms = new Map();
 
     io.on('connection', (socket) => {
         console.log(`Socket connected: ${socket.id}`);
@@ -215,10 +36,6 @@ const chatSocket = (io) => {
                         { senderId: gurujiId, receiverId: userId }
                     ]
                 }).sort({ timestamp: -1 }).limit(100).then(msgs => msgs.reverse());
-
-                
-
-                    
 
                 // ✅ FIX: Send plain strings so Flutter can compare with widget.myId
                 const plainHistory = history.map(msg => ({
@@ -267,12 +84,17 @@ const chatSocket = (io) => {
             } catch (e) {
                 console.error('Failed to mark guruji online:', e.message);
             }
-            // Forward any call that arrived while Guruji was reconnecting
+            // Forward a pending call only if it arrived within the last 90 seconds
             if (pendingCalls.has(gurujiId)) {
                 const pending = pendingCalls.get(gurujiId);
-                socket.emit('incoming_call', pending);
+                const ageMs = Date.now() - (pending.storedAt || 0);
                 pendingCalls.delete(gurujiId);
-                console.log(`📞 Forwarded pending ${pending.callType} call to guruji ${gurujiId}`);
+                if (ageMs <= 90000) {
+                    socket.emit('incoming_call', pending);
+                    console.log(`📞 Forwarded pending ${pending.callType} call to guruji ${gurujiId} (age: ${Math.round(ageMs/1000)}s)`);
+                } else {
+                    console.log(`🗑️  Discarded stale pending call for guruji ${gurujiId} (age: ${Math.round(ageMs/1000)}s)`);
+                }
             }
         });
 
@@ -370,17 +192,188 @@ const chatSocket = (io) => {
             io.to(room).emit('chat_ended', { reason: 'Session ended by participant' });
         });
 
-        socket.on('incoming_call', (data) => {
+        // ─────────────────────────────────────────────────────────────
+        // ✅ INCOMING CALL — notify guruji or store as pending + FCM
+        // ─────────────────────────────────────────────────────────────
+        socket.on('incoming_call', async (data) => {
             const { gurujiId, userId, userName, callType, channelName, token } = data;
             const gurujiRoom = io.sockets.adapter.rooms.get(`guruji_${gurujiId}`);
             if (!gurujiRoom || gurujiRoom.size === 0) {
-                // Guruji not yet connected/registered — store and forward when they reconnect
-                pendingCalls.set(gurujiId, { userId, userName, callType, channelName, token });
+                // Guruji not yet connected — try FCM push, then store pending
                 console.log(`⏳ Guruji ${gurujiId} not connected — storing pending ${callType} call`);
+                pendingCalls.set(gurujiId, { userId, userName, callType, channelName, token, storedAt: Date.now() });
+
+                // Send FCM push if token exists
+                if (admin) {
+                    try {
+                        const gurujiUser = await User.findById(gurujiId).select('fcmToken');
+                        if (gurujiUser && gurujiUser.fcmToken) {
+                            await admin.messaging().send({
+                                token: gurujiUser.fcmToken,
+                                notification: {
+                                    title: `Incoming ${callType === 'video' ? 'Video' : 'Voice'} Call`,
+                                    body: `from ${userName || 'A User'}`,
+                                },
+                                data: {
+                                    type: 'incoming_call',
+                                    callType: callType || 'voice',
+                                    userId: userId || '',
+                                    userName: userName || '',
+                                    channelName: channelName || '',
+                                    token: token || '',
+                                    gurujiId: gurujiId || '',
+                                },
+                                android: { priority: 'high' },
+                            });
+                            console.log(`🔔 FCM push sent to guruji ${gurujiId}`);
+                        }
+                    } catch (fcmErr) {
+                        console.error('FCM send error:', fcmErr.message);
+                    }
+                }
             } else {
                 io.to(`guruji_${gurujiId}`).emit('incoming_call', { userId, userName, callType, channelName, token });
                 console.log(`📞 ${callType} call from ${userName} to guruji ${gurujiId}`);
             }
+        });
+
+        // ─────────────────────────────────────────────────────────────
+        // ✅ CANCEL CALL — user navigated away before guruji answered
+        // ─────────────────────────────────────────────────────────────
+        socket.on('cancel_call', ({ gurujiId }) => {
+            if (pendingCalls.has(gurujiId)) {
+                pendingCalls.delete(gurujiId);
+                console.log(`❌ Pending call cancelled for guruji ${gurujiId}`);
+            }
+        });
+
+        // ─────────────────────────────────────────────────────────────
+        // ✅ START CALL BILLING (emitted by user when remote joins Agora)
+        // ─────────────────────────────────────────────────────────────
+        socket.on('start_call_billing', async ({ userId, gurujiId, callType }) => {
+            if (!mongoose.Types.ObjectId.isValid(userId) ||
+                !mongoose.Types.ObjectId.isValid(gurujiId)) {
+                return;
+            }
+
+            const callRoom = `call_${[userId, gurujiId].sort().join('_')}_${callType}`;
+
+            if (activeCallBilling.has(callRoom)) {
+                console.log(`Call billing already running for ${callRoom}`);
+                return;
+            }
+
+            try {
+                const user = await User.findById(userId);
+                if (!user || user.role !== 'user') {
+                    console.log(`Call billing rejected - not a user role`);
+                    return;
+                }
+
+                const guruji = await User.findById(gurujiId).select('voiceCallRate videoCallRate');
+                const ratePerMin = callType === 'video'
+                    ? ((guruji && guruji.videoCallRate > 0) ? guruji.videoCallRate : 50)
+                    : ((guruji && guruji.voiceCallRate > 0) ? guruji.voiceCallRate : 20);
+
+                if (user.walletBalance < ratePerMin) {
+                    socket.emit('call_billing_end', { reason: 'Insufficient balance.' });
+                    return;
+                }
+
+                // Store call data on socket for cleanup on disconnect
+                const callData = { callRoom, userId, gurujiId, callType, ratePerMin, startedAt: new Date(), minsElapsed: 0 };
+                socketCallRooms.set(socket.id, callData);
+
+                console.log(`📞💰 Call billing started: ${callRoom} at ₹${ratePerMin}/min`);
+
+                const timer = setInterval(async () => {
+                    try {
+                        const updatedUser = await User.findById(userId);
+                        if (!updatedUser || updatedUser.walletBalance < ratePerMin) {
+                            // Save call session before ending
+                            const cd = socketCallRooms.get(socket.id);
+                            if (cd) {
+                                await CallSession.create({
+                                    userId,
+                                    gurujiId,
+                                    callType,
+                                    durationMins: cd.minsElapsed,
+                                    totalCost: cd.minsElapsed * ratePerMin,
+                                    ratePerMin,
+                                    startedAt: cd.startedAt,
+                                    endedAt: new Date(),
+                                });
+                            }
+                            clearInterval(timer);
+                            activeCallBilling.delete(callRoom);
+                            socketCallRooms.delete(socket.id);
+                            socket.emit('call_billing_end', { reason: 'Insufficient balance.' });
+                            console.log(`📞🛑 Call billing ended - insufficient balance for ${userId}`);
+                            return;
+                        }
+
+                        updatedUser.walletBalance -= ratePerMin;
+                        await updatedUser.save();
+
+                        await Transaction.create({
+                            userId,
+                            gurujiId,
+                            amount: ratePerMin,
+                            type: 'debit',
+                            reason: `${callType}_call_with_guruji`,
+                        });
+
+                        // Increment minutes elapsed
+                        const cd = socketCallRooms.get(socket.id);
+                        if (cd) cd.minsElapsed += 1;
+
+                        socket.emit('balance_update', updatedUser.walletBalance);
+                        console.log(`📞💸 Deducted ₹${ratePerMin} (${callType} call) from ${userId}. Remaining: ${updatedUser.walletBalance}`);
+
+                    } catch (err) {
+                        console.error('Call billing error:', err.message);
+                    }
+                }, 60000);
+
+                activeCallBilling.set(callRoom, timer);
+
+            } catch (err) {
+                console.error('start_call_billing error:', err.message);
+            }
+        });
+
+        // ─────────────────────────────────────────────────────────────
+        // ✅ END CALL BILLING (emitted by user when call ends)
+        // ─────────────────────────────────────────────────────────────
+        socket.on('end_call_billing', async ({ userId, gurujiId, callType }) => {
+            const callRoom = `call_${[userId, gurujiId].sort().join('_')}_${callType}`;
+
+            if (activeCallBilling.has(callRoom)) {
+                clearInterval(activeCallBilling.get(callRoom));
+                activeCallBilling.delete(callRoom);
+                console.log(`📞🛑 Call billing manually ended: ${callRoom}`);
+            }
+
+            // Save call session
+            const cd = socketCallRooms.get(socket.id);
+            if (cd && cd.minsElapsed > 0) {
+                try {
+                    await CallSession.create({
+                        userId,
+                        gurujiId,
+                        callType,
+                        durationMins: cd.minsElapsed,
+                        totalCost: cd.minsElapsed * cd.ratePerMin,
+                        ratePerMin: cd.ratePerMin,
+                        startedAt: cd.startedAt,
+                        endedAt: new Date(),
+                    });
+                    console.log(`📋 Call session saved: ${cd.minsElapsed} min, ₹${cd.minsElapsed * cd.ratePerMin}`);
+                } catch (err) {
+                    console.error('Error saving call session:', err.message);
+                }
+            }
+            socketCallRooms.delete(socket.id);
         });
 
         socket.on('send_message', async (data) => {
@@ -426,9 +419,36 @@ const chatSocket = (io) => {
                 if (activeChats.has(room)) {
                     clearInterval(activeChats.get(room));
                     activeChats.delete(room);
-                    console.log(`🛑 Timer cleared on disconnect for room ${room}`);
+                    console.log(`🛑 Chat timer cleared on disconnect for room ${room}`);
                 }
                 socketRooms.delete(socket.id);
+            }
+            // Clean up call billing on disconnect
+            if (socketCallRooms.has(socket.id)) {
+                const cd = socketCallRooms.get(socket.id);
+                if (activeCallBilling.has(cd.callRoom)) {
+                    clearInterval(activeCallBilling.get(cd.callRoom));
+                    activeCallBilling.delete(cd.callRoom);
+                    console.log(`📞🛑 Call billing cleared on disconnect for ${cd.callRoom}`);
+                }
+                // Save partial session if any minutes elapsed
+                if (cd.minsElapsed > 0) {
+                    try {
+                        await CallSession.create({
+                            userId: cd.userId,
+                            gurujiId: cd.gurujiId,
+                            callType: cd.callType,
+                            durationMins: cd.minsElapsed,
+                            totalCost: cd.minsElapsed * cd.ratePerMin,
+                            ratePerMin: cd.ratePerMin,
+                            startedAt: cd.startedAt,
+                            endedAt: new Date(),
+                        });
+                    } catch (e) {
+                        console.error('Error saving call session on disconnect:', e.message);
+                    }
+                }
+                socketCallRooms.delete(socket.id);
             }
         });
     });
