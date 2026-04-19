@@ -24,8 +24,9 @@ exports.createOrder = async (req, res) => {
         console.log('Order created successfully:', order.id);
         res.status(200).json({ success: true, order });
     } catch (error) {
-        console.error('Razorpay Order Error:', error);
-        res.status(500).json({ success: false, message: error.message });
+        const errMsg = error?.error?.description || error?.message || JSON.stringify(error);
+        console.error('Razorpay Order Error:', errMsg, error);
+        res.status(500).json({ success: false, message: errMsg });
     }
 };
 
