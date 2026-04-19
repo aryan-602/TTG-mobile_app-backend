@@ -607,6 +607,28 @@ app.get('/api/test/balance/:userId', async (req, res) => {
     }
 });
 
+// ✅ User wallet transactions
+app.get('/api/user/:userId/transactions', async (req, res) => {
+    try {
+        const Transaction = require('./src/models/transactionModel');
+        const txs = await Transaction.find({ userId: req.params.userId })
+            .sort({ timestamp: -1 })
+            .limit(50);
+        const result = txs.map(t => ({
+            title: t.reason === 'recharge' ? 'Wallet Recharge'
+                 : t.reason === 'chat_with_guruji' ? 'Chat Session'
+                 : t.reason === 'call' ? 'Call Session'
+                 : t.reason,
+            date: new Date(t.timestamp).toLocaleDateString('en-IN'),
+            amount: t.type === 'credit' ? t.amount : -t.amount,
+            type: t.type,
+        }));
+        res.json({ success: true, transactions: result });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
 // ✅ Save FCM token for a user/guruji
 app.post('/api/user/fcm-token', async (req, res) => {
     try {
