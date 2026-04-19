@@ -11,10 +11,13 @@ const userSchema = new mongoose.Schema({
     experience: { type: String, default: '' },
     specializations: { type: String, default: '' },
     pricePerMin: { type: Number, default: 0 },
+    voiceCallRate: { type: Number, default: 20 },
+    videoCallRate: { type: Number, default: 50 },
     isFree: { type: Boolean, default: false },
     isOnline: { type: Boolean, default: false },
     rating: { type: Number, default: 0 },
     totalConsultations: { type: Number, default: 0 },
+    fcmToken: { type: String, default: '' },
     createdAt: { type: Date, default: Date.now },
 });
 
