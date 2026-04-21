@@ -109,17 +109,18 @@ const io = new Server(server, {
     cors: { origin: '*', methods: ['GET', 'POST'] }
 });
 
-// Firebase Admin — graceful fail if no service account file
+// Firebase Admin — supports FIREBASE_SERVICE_ACCOUNT env var (Render) or local file
 let admin = null;
 try {
     admin = require('firebase-admin');
-    admin.initializeApp({
-        credential: admin.credential.cert(require('./firebase-service-account.json')),
-    });
+    const serviceAccount = process.env.FIREBASE_SERVICE_ACCOUNT
+        ? JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)
+        : require('./firebase-service-account.json');
+    admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
     console.log('✅ Firebase Admin initialized');
 } catch (e) {
     admin = null;
-    console.warn('⚠️  Firebase Admin not initialized (no service account):', e.message);
+    console.warn('⚠️  Firebase Admin not initialized:', e.message);
 }
 
 const chatSocket = require('./src/sockets/chatSocket');
