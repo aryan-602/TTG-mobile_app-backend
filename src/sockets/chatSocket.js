@@ -7,7 +7,8 @@ const CallSession = require('../models/callSessionModel');
 const chatSocket = (io, admin) => {
     const activeChats = new Map();
     const socketRooms = new Map();
-    const pendingCalls = new Map(); // gurujiId → call data (if Guruji not yet connected)
+    const pendingCalls = new Map();        // gurujiId → call data
+    const pendingChatRequests = new Map(); // gurujiId → chat request data
 
     // Active call billing timers: key = call room string
     const activeCallBilling = new Map();
@@ -52,25 +53,57 @@ const chatSocket = (io, admin) => {
             }
         });
 
+        // Helper: send FCM notification to a guruji
+        const sendFcmToGuruji = async (gurujiId, title, body, data) => {
+            if (!admin) return;
+            try {
+                const gurujiUser = await User.findById(gurujiId).select('fcmToken');
+                if (gurujiUser?.fcmToken) {
+                    await admin.messaging().send({
+                        token: gurujiUser.fcmToken,
+                        notification: { title, body },
+                        data,
+                        android: { priority: 'high' },
+                    });
+                    console.log(`🔔 FCM sent to guruji ${gurujiId}: ${title}`);
+                }
+            } catch (e) {
+                console.error('FCM send error:', e.message);
+            }
+        };
+
         // User requests to chat with Guruji
-        socket.on('request_chat', ({ userId, gurujiId, userName }) => {
+        socket.on('request_chat', async ({ userId, gurujiId, userName }) => {
             const room = [userId, gurujiId].sort().join('_');
             console.log(`📨 Chat request from ${userId} to Guruji ${gurujiId}`);
 
             const gurujiRoom = io.sockets.adapter.rooms.get(`guruji_${gurujiId}`);
             console.log(`👥 Sockets in guruji room:`, gurujiRoom ? [...gurujiRoom] : 'EMPTY');
 
+            const fcmData = {
+                type: 'incoming_request',
+                userId: userId || '',
+                userName: userName || '',
+                gurujiId: gurujiId || '',
+            };
+
             if (!gurujiRoom || gurujiRoom.size === 0) {
-                socket.emit('request_rejected', { reason: 'Guruji is currently offline.' });
-                console.log(`❌ Guruji ${gurujiId} is offline - rejecting request`);
+                // Guruji socket offline — send FCM + store pending (don't reject)
+                console.log(`⏳ Guruji ${gurujiId} not connected — storing pending chat request`);
+                pendingChatRequests.set(gurujiId, { userId, userName, room, storedAt: Date.now() });
+                await sendFcmToGuruji(gurujiId,
+                    'Incoming Chat Request',
+                    `${userName || 'A User'} wants to chat with you`,
+                    fcmData);
                 return;
             }
 
-            io.to(`guruji_${gurujiId}`).emit('incoming_request', {
-                userId,
-                userName: userName || 'A User',
-                room
-            });
+            // Socket is connected — forward immediately + send FCM for background visibility
+            io.to(`guruji_${gurujiId}`).emit('incoming_request', { userId, userName: userName || 'A User', room });
+            await sendFcmToGuruji(gurujiId,
+                'Incoming Chat Request',
+                `${userName || 'A User'} wants to chat with you`,
+                fcmData);
         });
 
         // Guruji registers their personal room to receive requests
@@ -94,6 +127,16 @@ const chatSocket = (io, admin) => {
                     console.log(`📞 Forwarded pending ${pending.callType} call to guruji ${gurujiId} (age: ${Math.round(ageMs/1000)}s)`);
                 } else {
                     console.log(`🗑️  Discarded stale pending call for guruji ${gurujiId} (age: ${Math.round(ageMs/1000)}s)`);
+                }
+            }
+            // Forward a pending chat request within the last 2 minutes
+            if (pendingChatRequests.has(gurujiId)) {
+                const pending = pendingChatRequests.get(gurujiId);
+                const ageMs = Date.now() - (pending.storedAt || 0);
+                pendingChatRequests.delete(gurujiId);
+                if (ageMs <= 120000) {
+                    socket.emit('incoming_request', { userId: pending.userId, userName: pending.userName, room: pending.room });
+                    console.log(`📨 Forwarded pending chat request to guruji ${gurujiId} (age: ${Math.round(ageMs/1000)}s)`);
                 }
             }
         });
@@ -234,6 +277,19 @@ const chatSocket = (io, admin) => {
             } else {
                 io.to(`guruji_${gurujiId}`).emit('incoming_call', { userId, userName, callType, channelName, token });
                 console.log(`📞 ${callType} call from ${userName} to guruji ${gurujiId}`);
+                // Also send FCM so notification shows when app is in background
+                await sendFcmToGuruji(gurujiId,
+                    `Incoming ${callType === 'video' ? 'Video' : 'Voice'} Call`,
+                    `from ${userName || 'A User'}`,
+                    {
+                        type: 'incoming_call',
+                        callType: callType || 'voice',
+                        userId: userId || '',
+                        userName: userName || '',
+                        channelName: channelName || '',
+                        token: token || '',
+                        gurujiId: gurujiId || '',
+                    });
             }
         });
 
