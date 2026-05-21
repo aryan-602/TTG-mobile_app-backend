@@ -92,6 +92,25 @@ const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 const { Server } = require('socket.io');
+const multer = require('multer');
+const nodePath = require('path');
+const fs = require('fs');
+
+// Ensure uploads directory exists
+const uploadsDir = nodePath.join(__dirname, 'uploads');
+if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+
+const _multerStorage = multer.diskStorage({
+    destination: (req, file, cb) => cb(null, uploadsDir),
+    filename: (req, file, cb) => {
+        const ext = nodePath.extname(file.originalname);
+        cb(null, `${Date.now()}-${Math.random().toString(36).substr(2, 9)}${ext}`);
+    },
+});
+const upload = multer({
+    storage: _multerStorage,
+    limits: { fileSize: 50 * 1024 * 1024 },
+});
 
 const connectDB = require('./src/config/db');
 
@@ -100,10 +119,11 @@ const server = http.createServer(app);
 
 connectDB();
 
-app.use(helmet());
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors());
 app.use(express.json());
 app.use(morgan('dev'));
+app.use('/uploads', express.static(uploadsDir));
 
 const io = new Server(server, {
     cors: { origin: '*', methods: ['GET', 'POST'] }
@@ -413,7 +433,56 @@ app.get('/api/guruji/:gurujiId/reviews', async (req, res) => {
 });
 
 // ─────────────────────────────────────────────
-// ✅ EXOTEL OTP
+// ✅ MEDIA UPLOAD
+// ─────────────────────────────────────────────
+
+app.post('/api/chat/upload', upload.single('file'), (req, res) => {
+    try {
+        if (!req.file) return res.status(400).json({ success: false, error: 'No file uploaded' });
+        const url = `https://api.talktoguruji.in/uploads/${req.file.filename}`;
+        res.json({ success: true, url });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ─────────────────────────────────────────────
+// ✅ FIREBASE PHONE AUTH VERIFY
+// ─────────────────────────────────────────────
+
+app.post('/api/auth/firebase-verify', async (req, res) => {
+    try {
+        const { idToken, role } = req.body;
+        if (!idToken) return res.status(400).json({ success: false, error: 'ID token required' });
+        if (!admin) return res.status(500).json({ success: false, error: 'Firebase not initialized on server' });
+
+        const decoded = await admin.auth().verifyIdToken(idToken);
+        let phone = decoded.phone_number;
+        if (!phone) return res.status(400).json({ success: false, error: 'Phone number not found in token' });
+
+        // Normalize: strip +91 prefix for DB lookup
+        const rawPhone = phone.replace(/^\+91/, '').replace(/^0/, '').trim();
+        const query = { phone: { $in: [rawPhone, `+91${rawPhone}`] } };
+        if (role) query.role = role;
+
+        let user = await User.findOne(query).select('_id name role');
+
+        if (!user) {
+            if (role === 'guruji') {
+                return res.status(404).json({ success: false, error: 'No Guruji account found for this number. Please contact support.' });
+            }
+            user = await User.create({ phone: rawPhone, name: 'User', role: 'user', walletBalance: 0, email: `${rawPhone}@talktoguru.app` });
+        }
+
+        res.json({ success: true, userId: user._id.toString(), name: user.name, role: user.role });
+    } catch (e) {
+        console.error('firebase-verify error:', e.message);
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ─────────────────────────────────────────────
+// ✅ EXOTEL OTP (kept for fallback reference)
 // ─────────────────────────────────────────────
 
 // OTP stored in MongoDB so it survives server restarts

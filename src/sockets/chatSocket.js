@@ -42,7 +42,9 @@ const chatSocket = (io, admin) => {
                 const plainHistory = history.map(msg => ({
                     senderId: msg.senderId.toString(),
                     receiverId: msg.receiverId.toString(),
-                    message: msg.message,
+                    message: msg.message || '',
+                    mediaUrl: msg.mediaUrl,
+                    mediaType: msg.mediaType,
                     timestamp: msg.timestamp,
                 }));
 
@@ -432,25 +434,38 @@ const chatSocket = (io, admin) => {
             socketCallRooms.delete(socket.id);
         });
 
+        socket.on('typing', ({ senderId, receiverId }) => {
+            const room = [senderId, receiverId].sort().join('_');
+            socket.to(room).emit('user_typing', { senderId });
+        });
+
+        socket.on('stop_typing', ({ senderId, receiverId }) => {
+            const room = [senderId, receiverId].sort().join('_');
+            socket.to(room).emit('user_stop_typing', { senderId });
+        });
+
         socket.on('send_message', async (data) => {
-            const { senderId, receiverId, message } = data;
+            const { senderId, receiverId, message, mediaUrl, mediaType } = data;
             const room = [senderId, receiverId].sort().join('_');
 
             if (!mongoose.Types.ObjectId.isValid(senderId) ||
                 !mongoose.Types.ObjectId.isValid(receiverId)) {
-                const newMessage = { senderId, receiverId, message, timestamp: new Date() };
+                const newMessage = { senderId, receiverId, message: message || '', mediaUrl, mediaType, timestamp: new Date() };
                 io.to(room).emit('receive_message', newMessage);
                 return;
             }
 
             try {
-                const newMessage = await Message.create({ senderId, receiverId, message });
+                const msgData = { senderId, receiverId, message: message || '' };
+                if (mediaUrl) { msgData.mediaUrl = mediaUrl; msgData.mediaType = mediaType; }
+                const newMessage = await Message.create(msgData);
 
-                // ✅ FIX: Emit plain strings so Flutter isMe check works correctly
                 io.to(room).emit('receive_message', {
                     senderId: newMessage.senderId.toString(),
                     receiverId: newMessage.receiverId.toString(),
                     message: newMessage.message,
+                    mediaUrl: newMessage.mediaUrl,
+                    mediaType: newMessage.mediaType,
                     timestamp: newMessage.timestamp,
                 });
             } catch (err) {
