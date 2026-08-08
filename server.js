@@ -179,7 +179,7 @@ app.post('/api/auth/login', async (req, res) => {
 app.get('/api/gurujis', async (req, res) => {
     try {
         const gurujis = await User.find({ role: 'guruji', isApproved: { $ne: false } })
-            .select('_id name experience specializations languages profilePic pricePerMin voiceCallRate videoCallRate isFree isOnline rating totalConsultations')
+            .select('_id name experience specializations languages profilePic pricePerMin voiceCallRate videoCallRate isFree isOnline acceptCalls acceptChats acceptVideo rating totalConsultations')
             .sort({ rating: -1 });
         res.json({ success: true, gurujis });
     } catch (e) {
@@ -226,6 +226,21 @@ app.put('/api/guruji/:gurujiId', async (req, res) => {
             { new: true }
         );
         res.json({ success: true, guruji });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ✅ Update Guruji per-service availability (Accept Calls/Chats/Video)
+app.post('/api/gurujis/:gurujiId/availability', async (req, res) => {
+    try {
+        const { acceptCalls, acceptChats, acceptVideo } = req.body;
+        const update = {};
+        if (acceptCalls !== undefined) update.acceptCalls = acceptCalls;
+        if (acceptChats !== undefined) update.acceptChats = acceptChats;
+        if (acceptVideo !== undefined) update.acceptVideo = acceptVideo;
+        await User.findByIdAndUpdate(req.params.gurujiId, update);
+        res.json({ success: true });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
     }

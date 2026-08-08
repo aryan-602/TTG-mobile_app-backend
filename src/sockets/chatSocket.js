@@ -79,6 +79,13 @@ const chatSocket = (io, admin) => {
             const room = [userId, gurujiId].sort().join('_');
             console.log(`📨 Chat request from ${userId} to Guruji ${gurujiId}`);
 
+            const gurujiForCheck = await User.findById(gurujiId).select('acceptChats');
+            if (gurujiForCheck && gurujiForCheck.acceptChats === false) {
+                io.to(room).emit('request_rejected', { reason: 'Guruji is not accepting chats right now.' });
+                console.log(`🚫 Chat request blocked — guruji ${gurujiId} has chats turned off`);
+                return;
+            }
+
             const gurujiRoom = io.sockets.adapter.rooms.get(`guruji_${gurujiId}`);
             console.log(`👥 Sockets in guruji room:`, gurujiRoom ? [...gurujiRoom] : 'EMPTY');
 
@@ -242,6 +249,18 @@ const chatSocket = (io, admin) => {
         // ─────────────────────────────────────────────────────────────
         socket.on('incoming_call', async (data) => {
             const { gurujiId, userId, userName, callType, channelName, token } = data;
+
+            const gurujiForCallCheck = await User.findById(gurujiId).select('acceptCalls acceptVideo');
+            const serviceDisabled = gurujiForCallCheck && (
+                (callType === 'video' && gurujiForCallCheck.acceptVideo === false) ||
+                (callType !== 'video' && gurujiForCallCheck.acceptCalls === false)
+            );
+            if (serviceDisabled) {
+                socket.emit('call_billing_end', { reason: `Guruji is not accepting ${callType === 'video' ? 'video calls' : 'calls'} right now.` });
+                console.log(`🚫 ${callType} call blocked — guruji ${gurujiId} has this service turned off`);
+                return;
+            }
+
             const gurujiRoom = io.sockets.adapter.rooms.get(`guruji_${gurujiId}`);
             if (!gurujiRoom || gurujiRoom.size === 0) {
                 // Guruji not yet connected — try FCM push, then store pending
