@@ -246,29 +246,43 @@ app.post('/api/gurujis/:gurujiId/status', async (req, res) => {
 app.get('/api/guruji/:gurujiId/earnings', async (req, res) => {
     try {
         const Transaction = require('./src/models/transactionModel');
+        const CallSession = require('./src/models/callSessionModel');
         const gurujiId = req.params.gurujiId;
         const now = new Date();
         const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
         const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
         const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
 
-        const allTx = await Transaction.find({ gurujiId, reason: 'chat_with_guruji' });
+        const chatTx = await Transaction.find({ gurujiId, reason: 'chat_with_guruji' });
+        const callDocs = await CallSession.find({ gurujiId });
 
-        const todayEarning = allTx
+        // Combine chat + call earning events so today/last-month/total reflect ALL income, not just chat.
+        const allEarningEvents = [
+            ...chatTx.map(t => ({ amount: t.amount, timestamp: t.timestamp })),
+            ...callDocs.map(cs => ({ amount: cs.totalCost, timestamp: cs.endedAt || cs.startedAt })),
+        ];
+
+        const todayEarning = allEarningEvents
             .filter(t => new Date(t.timestamp) >= todayStart)
             .reduce((sum, t) => sum + t.amount, 0);
 
-        const lastMonthEarning = allTx
+        const lastMonthEarning = allEarningEvents
             .filter(t => {
                 const d = new Date(t.timestamp);
                 return d >= lastMonthStart && d < monthStart;
             })
             .reduce((sum, t) => sum + t.amount, 0);
 
-        const totalEarning = allTx.reduce((sum, t) => sum + t.amount, 0);
-        const totalChatMins = allTx.length;
+        const totalEarning = allEarningEvents.reduce((sum, t) => sum + t.amount, 0);
+        const totalChatMins = chatTx.length;
+        const totalCallMins = callDocs
+            .filter(cs => cs.callType !== 'video')
+            .reduce((sum, cs) => sum + cs.durationMins, 0);
+        const totalVideoMins = callDocs
+            .filter(cs => cs.callType === 'video')
+            .reduce((sum, cs) => sum + cs.durationMins, 0);
 
-        res.json({ success: true, todayEarning, lastMonthEarning, totalEarning, totalChatMins });
+        res.json({ success: true, todayEarning, lastMonthEarning, totalEarning, totalChatMins, totalCallMins, totalVideoMins });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
     }
