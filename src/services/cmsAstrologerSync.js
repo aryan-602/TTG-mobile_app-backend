@@ -41,7 +41,15 @@ async function syncAstrologersFromCMS() {
         synced++;
     }
 
-    console.log(`🔄 CMS astrologer sync: ${synced}/${astrologers.length} records synced`);
+    // Anything previously synced from the CMS that no longer appears in this fetch
+    // (deleted on the CMS side) should stop showing up in the app's guruji list.
+    const currentIds = astrologers.map(a => a.id);
+    const { modifiedCount: removed } = await User.updateMany(
+        { role: 'guruji', cmsAstrologerId: { $ne: null, $nin: currentIds } },
+        { $set: { isApproved: false } }
+    );
+
+    console.log(`🔄 CMS astrologer sync: ${synced}/${astrologers.length} records synced, ${removed} removed`);
     return synced;
 }
 
