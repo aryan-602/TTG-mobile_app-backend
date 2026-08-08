@@ -178,8 +178,8 @@ app.post('/api/auth/login', async (req, res) => {
 // ✅ Get all Gurujis
 app.get('/api/gurujis', async (req, res) => {
     try {
-        const gurujis = await User.find({ role: 'guruji' })
-            .select('_id name experience specializations pricePerMin voiceCallRate videoCallRate isFree isOnline rating totalConsultations')
+        const gurujis = await User.find({ role: 'guruji', isApproved: { $ne: false } })
+            .select('_id name experience specializations languages profilePic pricePerMin voiceCallRate videoCallRate isFree isOnline rating totalConsultations')
             .sort({ rating: -1 });
         res.json({ success: true, gurujis });
     } catch (e) {
@@ -509,35 +509,39 @@ app.post('/api/auth/send-otp', async (req, res) => {
             { upsert: true }
         );
 
-        // // ── Exotel SMS (commented out until credentials are verified) ──
-        // const sid      = process.env.EXOTEL_SID;
-        // const apiKey   = process.env.EXOTEL_API_KEY;
-        // const apiToken = process.env.EXOTEL_API_TOKEN;
-        // const from     = process.env.EXOTEL_VIRTUAL_NUMBER;
-        // const auth    = Buffer.from(`${apiKey}:${apiToken}`).toString('base64');
-        // const message = `Your TalkToGuruji OTP is ${otp}. Valid for 5 minutes. Do not share with anyone.`;
-        // const params  = new URLSearchParams();
-        // params.append('From', from);
-        // params.append('To', `0${phone}`);
-        // params.append('Body', message);
-        // const response = await fetch(
-        //     `https://api.exotel.com/v1/Accounts/${sid}/Sms/send.json`,
-        //     {
-        //         method: 'POST',
-        //         headers: {
-        //             Authorization: `Basic ${auth}`,
-        //             'Content-Type': 'application/x-www-form-urlencoded',
-        //         },
-        //         body: params.toString(),
-        //     }
-        // );
-        // if (!response.ok) {
-        //     const txt = await response.text();
-        //     console.error('Exotel error:', txt);
-        // }
-        // ── End Exotel block ──
+        // ── AiSensy (WhatsApp OTP) ──
+        const existingUser = await User.findOne({ phone: { $in: [phone, `+91${phone}`] } }).select('name');
 
-        console.log(`📱 OTP ${otp} stored for ${phone} (SMS bypassed — use 123456 or the stored OTP)`);
+        try {
+            const waResp = await fetch('https://backend.aisensy.com/campaign/t1/api/v2', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    apiKey: process.env.AISENSY_API_KEY,
+                    campaignName: process.env.AISENSY_CAMPAIGN_NAME,
+                    destination: `91${phone}`,
+                    userName: existingUser?.name || 'User',
+                    templateParams: [otp],
+                    source: 'app-login',
+                    buttons: [
+                        {
+                            type: 'button',
+                            sub_type: 'url',
+                            index: 0,
+                            parameters: [
+                                { type: 'text', text: otp },
+                            ],
+                        },
+                    ],
+                }),
+            });
+            const waData = await waResp.json();
+            console.log(`📱 AiSensy WhatsApp OTP [${phone}]:`, waData);
+        } catch (waErr) {
+            console.error('AiSensy send error:', waErr.message);
+        }
+        // ── End AiSensy ──
+
         res.json({ success: true, message: 'OTP sent' });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
@@ -550,24 +554,20 @@ app.post('/api/auth/verify-otp', async (req, res) => {
         // Normalize phone
         phone = phone.replace(/^\+91/, '').replace(/^0/, '').trim();
 
-        // // ── OTP verification bypassed until Exotel credentials are confirmed ──
-        // const isTestOtp = otp === '123456';
-        // if (!isTestOtp) {
-        //     const stored = await OtpModel.findOne({ phone });
-        //     if (!stored) {
-        //         return res.status(400).json({ success: false, error: 'OTP not requested or expired. Please resend.' });
-        //     }
-        //     if (new Date() > stored.expiry) {
-        //         await OtpModel.deleteOne({ phone });
-        //         return res.status(400).json({ success: false, error: 'OTP expired. Please request a new one.' });
-        //     }
-        //     if (stored.otp !== otp) {
-        //         return res.status(400).json({ success: false, error: 'Incorrect OTP. Please try again.' });
-        //     }
-        //     await OtpModel.deleteOne({ phone });
-        // }
-        // ── End OTP check block ──
-        console.log(`🔓 OTP check bypassed for ${phone} (any OTP accepted)`);
+        // ── OTP verification ──
+        const stored = await OtpModel.findOne({ phone });
+        if (!stored) {
+            return res.status(400).json({ success: false, error: 'OTP not requested or expired. Please resend.' });
+        }
+        if (new Date() > stored.expiry) {
+            await OtpModel.deleteOne({ phone });
+            return res.status(400).json({ success: false, error: 'OTP expired. Please request a new one.' });
+        }
+        if (stored.otp !== otp) {
+            return res.status(400).json({ success: false, error: 'Incorrect OTP. Please try again.' });
+        }
+        await OtpModel.deleteOne({ phone });
+        // ── End OTP check ──
 
         // Look up user by phone + role (check both with and without +91)
         const query = { phone: { $in: [phone, `+91${phone}`] } };
@@ -785,3 +785,12 @@ const PORT = process.env.PORT || 5000;
 server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running in ${process.env.NODE_ENV} mode on port ${PORT}`);
 });
+
+// ─────────────────────────────────────────────
+// ✅ CMS Astrologer Sync (every 10 minutes)
+// ─────────────────────────────────────────────
+const { syncAstrologersFromCMS } = require('./src/services/cmsAstrologerSync');
+syncAstrologersFromCMS().catch(e => console.error('CMS astrologer sync failed:', e.message));
+setInterval(() => {
+    syncAstrologersFromCMS().catch(e => console.error('CMS astrologer sync failed:', e.message));
+}, 10 * 60 * 1000);
