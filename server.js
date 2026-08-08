@@ -436,9 +436,10 @@ app.post('/api/review', async (req, res) => {
         const avg = allReviews.length > 0
             ? allReviews.reduce((sum, r) => sum + r.rating, 0) / allReviews.length
             : 0;
+        // Note: totalConsultations intentionally not touched here — it's the guruji's
+        // actual session count, not the review count (only some sessions get reviewed).
         await User.findByIdAndUpdate(gurujiId, {
             rating: Math.round(avg * 10) / 10,
-            totalConsultations: allReviews.length,
         });
 
         res.json({ success: true });
