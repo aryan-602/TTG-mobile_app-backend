@@ -120,32 +120,44 @@ const chatSocket = (io, admin) => {
             socket.join(`guruji_${gurujiId}`);
             socket.data.gurujiId = gurujiId; // remember for disconnect
             console.log(`✅ Guruji ${gurujiId} is online and waiting`);
-            // Update DB so user list shows correct online status
+            // Update DB so user list shows correct online status, and grab current availability
+            // so any pending request queued before a toggle was flipped off doesn't slip through.
+            let guruji;
             try {
-                await User.findByIdAndUpdate(gurujiId, { isOnline: true });
+                guruji = await User.findByIdAndUpdate(
+                    gurujiId,
+                    { isOnline: true },
+                    { new: true }
+                ).select('acceptCalls acceptChats acceptVideo');
             } catch (e) {
                 console.error('Failed to mark guruji online:', e.message);
             }
-            // Forward a pending call only if it arrived within the last 90 seconds
+            // Forward a pending call only if it arrived within the last 90 seconds AND the service is still enabled
             if (pendingCalls.has(gurujiId)) {
                 const pending = pendingCalls.get(gurujiId);
                 const ageMs = Date.now() - (pending.storedAt || 0);
                 pendingCalls.delete(gurujiId);
-                if (ageMs <= 90000) {
+                const serviceStillEnabled = !guruji || (pending.callType === 'video' ? guruji.acceptVideo !== false : guruji.acceptCalls !== false);
+                if (ageMs <= 90000 && serviceStillEnabled) {
                     socket.emit('incoming_call', pending);
                     console.log(`📞 Forwarded pending ${pending.callType} call to guruji ${gurujiId} (age: ${Math.round(ageMs/1000)}s)`);
+                } else if (!serviceStillEnabled) {
+                    console.log(`🚫 Discarded pending ${pending.callType} call for guruji ${gurujiId} — service now disabled`);
                 } else {
                     console.log(`🗑️  Discarded stale pending call for guruji ${gurujiId} (age: ${Math.round(ageMs/1000)}s)`);
                 }
             }
-            // Forward a pending chat request within the last 2 minutes
+            // Forward a pending chat request within the last 2 minutes AND chats still enabled
             if (pendingChatRequests.has(gurujiId)) {
                 const pending = pendingChatRequests.get(gurujiId);
                 const ageMs = Date.now() - (pending.storedAt || 0);
                 pendingChatRequests.delete(gurujiId);
-                if (ageMs <= 120000) {
+                const chatsStillEnabled = !guruji || guruji.acceptChats !== false;
+                if (ageMs <= 120000 && chatsStillEnabled) {
                     socket.emit('incoming_request', { userId: pending.userId, userName: pending.userName, room: pending.room });
                     console.log(`📨 Forwarded pending chat request to guruji ${gurujiId} (age: ${Math.round(ageMs/1000)}s)`);
+                } else if (!chatsStillEnabled) {
+                    console.log(`🚫 Discarded pending chat request for guruji ${gurujiId} — chats now disabled`);
                 }
             }
         });
