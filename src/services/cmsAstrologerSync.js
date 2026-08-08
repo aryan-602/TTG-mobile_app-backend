@@ -20,20 +20,26 @@ async function syncAstrologersFromCMS() {
         await User.findOneAndUpdate(
             { cmsAstrologerId: a.id },
             {
+                // Only touched by the CMS, never editable in-app — safe to re-sync every time.
                 $set: {
+                    role: 'guruji',
+                    languages: a.languages || '',
+                    profilePic: a.profile_img || '',
+                    isApproved: a.status === 'true',
+                    cmsAstrologerId: a.id,
+                },
+                // A guruji can edit these themselves in the app once they exist —
+                // only seed them from the CMS the first time the record is created,
+                // so later syncs don't stomp on their own edits.
+                $setOnInsert: {
                     name: a.astrologer_display_name || a.astrologer_name || 'Guruji',
                     email: `guruji.${a.id}@talktoguru.app`,
                     phone,
-                    role: 'guruji',
                     experience: a.experience || '',
                     specializations: a.skills || '',
-                    languages: a.languages || '',
-                    profilePic: a.profile_img || '',
                     pricePerMin: toNumber(a.chat_price),
                     voiceCallRate: toNumber(a.call_price),
                     videoCallRate: toNumber(a.video_price),
-                    isApproved: a.status === 'true',
-                    cmsAstrologerId: a.id,
                 },
             },
             { upsert: true, setDefaultsOnInsert: true }

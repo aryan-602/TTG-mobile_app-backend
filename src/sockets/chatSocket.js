@@ -492,6 +492,9 @@ const chatSocket = (io, admin) => {
                     activeChats.delete(room);
                     console.log(`🛑 Chat timer cleared on disconnect for room ${room}`);
                 }
+                // Notify the other participant even if 'end_chat' never made it
+                // to the server before this socket disconnected (race condition).
+                io.to(room).emit('chat_ended', { reason: 'Participant disconnected' });
                 socketRooms.delete(socket.id);
             }
             // Clean up call billing on disconnect
