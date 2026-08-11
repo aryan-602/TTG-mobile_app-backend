@@ -27,6 +27,18 @@ const userSchema = new mongoose.Schema({
     // CMS sync fields (guruji profiles approved on talktoguruji.com's astrologer CMS)
     cmsAstrologerId: { type: Number, default: null },
     isApproved: { type: Boolean, default: true },
+    // Tracks who last changed pricePerMin/voiceCallRate/videoCallRate, so the CMS
+    // sync knows whether it's safe to push a price update or whether the guruji's
+    // own edit should take priority. priceChangeLog is a capped audit trail both
+    // sides can be shown so it's clear where a rate change actually came from.
+    priceLastEditedBy: { type: String, enum: ['cms', 'guruji'], default: 'cms' },
+    priceChangeLog: [{
+        field: String,
+        oldValue: Number,
+        newValue: Number,
+        source: { type: String, enum: ['cms', 'guruji'] },
+        timestamp: { type: Date, default: Date.now },
+    }],
 });
 
 module.exports = mongoose.model('User', userSchema);

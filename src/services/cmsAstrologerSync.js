@@ -7,6 +7,12 @@ function toNumber(value) {
     return Number.isFinite(n) ? n : 0;
 }
 
+const PRICE_FIELDS = [
+    ['pricePerMin', 'chat_price'],
+    ['voiceCallRate', 'call_price'],
+    ['videoCallRate', 'video_price'],
+];
+
 async function syncAstrologersFromCMS() {
     const resp = await fetch(CMS_ASTROLOGER_URL);
     const body = await resp.json();
@@ -17,31 +23,51 @@ async function syncAstrologersFromCMS() {
         const phone = (a.phone || '').replace(/^\+91/, '').replace(/^0/, '').trim();
         if (!phone) continue;
 
+        const existing = await User.findOne({ cmsAstrologerId: a.id })
+            .select('priceLastEditedBy pricePerMin voiceCallRate videoCallRate');
+
+        const setFields = {
+            role: 'guruji',
+            languages: a.languages || '',
+            profilePic: a.profile_img || '',
+            isApproved: a.status === 'true',
+            cmsAstrologerId: a.id,
+        };
+
+        // Only let the CMS push a price change if the guruji hasn't personally
+        // overridden their own rates since the last time the CMS touched them.
+        // Every actual change gets logged so it's clear whether the CMS or the
+        // guruji themselves last moved a given rate.
+        const logEntries = [];
+        if (!existing || existing.priceLastEditedBy !== 'guruji') {
+            for (const [localField, cmsField] of PRICE_FIELDS) {
+                const newValue = toNumber(a[cmsField]);
+                if (existing && existing[localField] !== newValue) {
+                    logEntries.push({ field: localField, oldValue: existing[localField], newValue, source: 'cms', timestamp: new Date() });
+                }
+                setFields[localField] = newValue;
+            }
+            setFields.priceLastEditedBy = 'cms';
+        }
+
+        const updateDoc = { $set: setFields };
+        if (logEntries.length > 0) {
+            updateDoc.$push = { priceChangeLog: { $each: logEntries, $slice: -20 } };
+        }
+        // A guruji can edit name/experience/specializations themselves in the app
+        // once they exist — only seed them from the CMS the first time the record
+        // is created, so later syncs don't stomp on their own edits.
+        updateDoc.$setOnInsert = {
+            name: a.astrologer_display_name || a.astrologer_name || 'Guruji',
+            email: `guruji.${a.id}@talktoguru.app`,
+            phone,
+            experience: a.experience || '',
+            specializations: a.skills || '',
+        };
+
         await User.findOneAndUpdate(
             { cmsAstrologerId: a.id },
-            {
-                // Only touched by the CMS, never editable in-app — safe to re-sync every time.
-                $set: {
-                    role: 'guruji',
-                    languages: a.languages || '',
-                    profilePic: a.profile_img || '',
-                    isApproved: a.status === 'true',
-                    cmsAstrologerId: a.id,
-                },
-                // A guruji can edit these themselves in the app once they exist —
-                // only seed them from the CMS the first time the record is created,
-                // so later syncs don't stomp on their own edits.
-                $setOnInsert: {
-                    name: a.astrologer_display_name || a.astrologer_name || 'Guruji',
-                    email: `guruji.${a.id}@talktoguru.app`,
-                    phone,
-                    experience: a.experience || '',
-                    specializations: a.skills || '',
-                    pricePerMin: toNumber(a.chat_price),
-                    voiceCallRate: toNumber(a.call_price),
-                    videoCallRate: toNumber(a.video_price),
-                },
-            },
+            updateDoc,
             { upsert: true, setDefaultsOnInsert: true }
         );
         synced++;

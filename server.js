@@ -220,9 +220,32 @@ app.put('/api/guruji/:gurujiId', async (req, res) => {
         const update = { name, experience, specializations, pricePerMin };
         if (voiceCallRate !== undefined) update.voiceCallRate = voiceCallRate;
         if (videoCallRate !== undefined) update.videoCallRate = videoCallRate;
+
+        // Log any actual price change and mark the guruji as the source, so the
+        // CMS sync won't silently overwrite it on the next run.
+        const priceFields = [
+            ['pricePerMin', pricePerMin],
+            ['voiceCallRate', voiceCallRate],
+            ['videoCallRate', videoCallRate],
+        ];
+        const before = await User.findById(req.params.gurujiId).select('pricePerMin voiceCallRate videoCallRate');
+        const logEntries = [];
+        if (before) {
+            for (const [field, newValue] of priceFields) {
+                if (newValue !== undefined && Number(newValue) !== before[field]) {
+                    logEntries.push({ field, oldValue: before[field], newValue: Number(newValue), source: 'guruji', timestamp: new Date() });
+                }
+            }
+        }
+        if (logEntries.length > 0) {
+            update.priceLastEditedBy = 'guruji';
+            update.$push = { priceChangeLog: { $each: logEntries, $slice: -20 } };
+        }
+
+        const { $push, ...setFields } = update;
         const guruji = await User.findByIdAndUpdate(
             req.params.gurujiId,
-            update,
+            $push ? { $set: setFields, $push } : setFields,
             { new: true }
         );
         res.json({ success: true, guruji });
@@ -457,6 +480,18 @@ app.get('/api/guruji/:gurujiId/reviews', async (req, res) => {
             .sort({ createdAt: -1 })
             .limit(20);
         res.json({ success: true, reviews });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ✅ Price change history for a guruji (who changed a rate, from where, and when)
+app.get('/api/guruji/:gurujiId/price-history', async (req, res) => {
+    try {
+        const guruji = await User.findById(req.params.gurujiId).select('priceChangeLog priceLastEditedBy');
+        if (!guruji) return res.status(404).json({ success: false, error: 'Guruji not found' });
+        const log = [...(guruji.priceChangeLog || [])].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+        res.json({ success: true, priceLastEditedBy: guruji.priceLastEditedBy, log });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
     }
