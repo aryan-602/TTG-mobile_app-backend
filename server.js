@@ -228,7 +228,7 @@ app.put('/api/guruji/:gurujiId', async (req, res) => {
             ['voiceCallRate', voiceCallRate],
             ['videoCallRate', videoCallRate],
         ];
-        const before = await User.findById(req.params.gurujiId).select('pricePerMin voiceCallRate videoCallRate');
+        const before = await User.findById(req.params.gurujiId).select('pricePerMin voiceCallRate videoCallRate cmsAstrologerId');
         const logEntries = [];
         if (before) {
             for (const [field, newValue] of priceFields) {
@@ -240,6 +240,21 @@ app.put('/api/guruji/:gurujiId', async (req, res) => {
         if (logEntries.length > 0) {
             update.priceLastEditedBy = 'guruji';
             update.$push = { priceChangeLog: { $each: logEntries, $slice: -20 } };
+
+            // Push the change back to the CMS too, so its own record doesn't go
+            // stale. Fire-and-forget: a slow/unreachable CMS must never delay or
+            // break the guruji's own profile save.
+            if (before.cmsAstrologerId) {
+                const cmsPayload = { _source: 'app' };
+                if (pricePerMin !== undefined) cmsPayload.chat_price = Number(pricePerMin);
+                if (voiceCallRate !== undefined) cmsPayload.call_price = Number(voiceCallRate);
+                if (videoCallRate !== undefined) cmsPayload.video_price = Number(videoCallRate);
+                fetch(`https://talktoguruji.com/api/update_new_astro/${before.cmsAstrologerId}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(cmsPayload),
+                }).catch(err => console.error('CMS reverse price-sync failed:', err.message));
+            }
         }
 
         const { $push, ...setFields } = update;
