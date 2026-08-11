@@ -109,7 +109,7 @@ const _multerStorage = multer.diskStorage({
 });
 const upload = multer({
     storage: _multerStorage,
-    limits: { fileSize: 50 * 1024 * 1024 },
+    limits: { fileSize: 150 * 1024 * 1024 },
 });
 
 const connectDB = require('./src/config/db');
