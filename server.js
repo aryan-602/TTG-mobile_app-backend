@@ -269,6 +269,46 @@ app.put('/api/guruji/:gurujiId', async (req, res) => {
     }
 });
 
+// ✅ Receive an immediate price push from the CMS when an admin edits price
+// there, instead of relying only on the 10-min pull sync (which permanently
+// skips a guruji once priceLastEditedBy is 'guruji'). This also resets that
+// flag to 'cms' so ownership correctly reflects whoever edited last.
+app.put('/api/gurujis/cms-price-update/:cmsAstrologerId', async (req, res) => {
+    try {
+        const { chat_price, call_price, video_price } = req.body;
+        const before = await User.findOne({ cmsAstrologerId: req.params.cmsAstrologerId }).select('pricePerMin voiceCallRate videoCallRate');
+        if (!before) return res.status(404).json({ success: false, error: 'Guruji not found for this CMS astrologer id' });
+
+        const priceFields = [
+            ['pricePerMin', chat_price],
+            ['voiceCallRate', call_price],
+            ['videoCallRate', video_price],
+        ];
+        const update = {};
+        const logEntries = [];
+        for (const [field, newValue] of priceFields) {
+            if (newValue !== undefined && Number(newValue) !== before[field]) {
+                update[field] = Number(newValue);
+                logEntries.push({ field, oldValue: before[field], newValue: Number(newValue), source: 'cms', timestamp: new Date() });
+            }
+        }
+
+        if (logEntries.length === 0) {
+            return res.json({ success: true, guruji: before });
+        }
+
+        update.priceLastEditedBy = 'cms';
+        const guruji = await User.findOneAndUpdate(
+            { cmsAstrologerId: req.params.cmsAstrologerId },
+            { $set: update, $push: { priceChangeLog: { $each: logEntries, $slice: -20 } } },
+            { new: true }
+        );
+        res.json({ success: true, guruji });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
 // ✅ Update Guruji per-service availability (Accept Calls/Chats/Video)
 app.post('/api/gurujis/:gurujiId/availability', async (req, res) => {
     try {
