@@ -341,10 +341,14 @@ app.get('/api/guruji/:gurujiId/earnings', async (req, res) => {
         const Transaction = require('./src/models/transactionModel');
         const CallSession = require('./src/models/callSessionModel');
         const gurujiId = req.params.gurujiId;
-        const now = new Date();
-        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-        const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        // Day/month boundaries must follow IST, not the server's system
+        // timezone (UTC) - otherwise "today" flips over at 5:30am IST
+        // instead of midnight IST.
+        const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+        const nowIST = new Date(Date.now() + IST_OFFSET_MS);
+        const todayStart = new Date(Date.UTC(nowIST.getUTCFullYear(), nowIST.getUTCMonth(), nowIST.getUTCDate()) - IST_OFFSET_MS);
+        const monthStart = new Date(Date.UTC(nowIST.getUTCFullYear(), nowIST.getUTCMonth(), 1) - IST_OFFSET_MS);
+        const lastMonthStart = new Date(Date.UTC(nowIST.getUTCFullYear(), nowIST.getUTCMonth() - 1, 1) - IST_OFFSET_MS);
 
         const chatTx = await Transaction.find({ gurujiId, reason: 'chat_with_guruji' });
         const callDocs = await CallSession.find({ gurujiId });
@@ -406,7 +410,7 @@ app.get('/api/guruji/:gurujiId/history', async (req, res) => {
                 sessions.push({
                     name: tx.userId?.name || 'Unknown User',
                     type: 'Chat',
-                    date: new Date(tx.timestamp).toLocaleDateString('en-IN'),
+                    date: new Date(tx.timestamp).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
                     durationMins: 1,
                     earning: tx.amount,
                 });
@@ -451,7 +455,7 @@ app.get('/api/user/:userId/history', async (req, res) => {
                 chatSessions.push({
                     gurujiName: tx.gurujiId?.name || 'Guruji',
                     type: 'Chat',
-                    date: new Date(tx.timestamp).toLocaleDateString('en-IN'),
+                    date: new Date(tx.timestamp).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
                     sortDate: new Date(tx.timestamp),
                     durationMins: 1,
                     totalSpent: tx.amount,
@@ -472,7 +476,7 @@ app.get('/api/user/:userId/history', async (req, res) => {
         const callSessions = callDocs.map(cs => ({
             gurujiName: cs.gurujiId?.name || 'Guruji',
             type: cs.callType === 'video' ? 'Video Call' : 'Voice Call',
-            date: new Date(cs.startedAt).toLocaleDateString('en-IN'),
+            date: new Date(cs.startedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
             sortDate: new Date(cs.startedAt),
             durationMins: cs.durationMins,
             totalSpent: cs.totalCost,
@@ -815,7 +819,7 @@ app.get('/api/user/:userId/transactions', async (req, res) => {
             else title = t.reason;
             return {
                 title,
-                date: new Date(t.timestamp).toLocaleDateString('en-IN'),
+                date: new Date(t.timestamp).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
                 amount: t.type === 'credit' ? t.amount : -t.amount,
                 type: t.type,
             };
@@ -862,7 +866,7 @@ app.get('/api/guruji/:gurujiId/full-history', async (req, res) => {
                     name: tx.userId?.name || 'Unknown User',
                     type: 'Chat',
                     iconType: 'chat',
-                    date: new Date(tx.timestamp).toLocaleDateString('en-IN'),
+                    date: new Date(tx.timestamp).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
                     sortDate: new Date(tx.timestamp),
                     durationMins: 1,
                     earning: tx.amount,
@@ -884,7 +888,7 @@ app.get('/api/guruji/:gurujiId/full-history', async (req, res) => {
             name: cs.userId?.name || 'Unknown User',
             type: cs.callType === 'video' ? 'Video Call' : 'Voice Call',
             iconType: cs.callType === 'video' ? 'video' : 'voice',
-            date: new Date(cs.startedAt).toLocaleDateString('en-IN'),
+            date: new Date(cs.startedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
             sortDate: new Date(cs.startedAt),
             durationMins: cs.durationMins,
             earning: cs.totalCost,
