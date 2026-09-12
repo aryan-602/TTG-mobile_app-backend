@@ -56,7 +56,11 @@ const chatSocket = (io, admin) => {
         });
 
         // Helper: send FCM notification to a guruji
-        const sendFcmToGuruji = async (gurujiId, title, body, data) => {
+        // `tag` lets repeated pushes for the same call/request (e.g. the voice
+        // and video call screens' retry timer, which re-notifies every 8s
+        // until answered) replace the previous Android notification instead
+        // of stacking a new one each time.
+        const sendFcmToGuruji = async (gurujiId, title, body, data, tag) => {
             if (!admin) return;
             try {
                 const gurujiUser = await User.findById(gurujiId).select('fcmToken');
@@ -65,7 +69,7 @@ const chatSocket = (io, admin) => {
                         token: gurujiUser.fcmToken,
                         notification: { title, body },
                         data,
-                        android: { priority: 'high' },
+                        android: { priority: 'high', ...(tag ? { notification: { tag } } : {}) },
                     });
                     console.log(`🔔 FCM sent to guruji ${gurujiId}: ${title}`);
                 }
@@ -79,10 +83,20 @@ const chatSocket = (io, admin) => {
             const room = [userId, gurujiId].sort().join('_');
             console.log(`📨 Chat request from ${userId} to Guruji ${gurujiId}`);
 
-            const gurujiForCheck = await User.findById(gurujiId).select('acceptChats');
+            const gurujiForCheck = await User.findById(gurujiId).select('acceptChats pricePerMin');
             if (gurujiForCheck && gurujiForCheck.acceptChats === false) {
                 io.to(room).emit('request_rejected', { reason: 'Guruji is not accepting chats right now.' });
                 console.log(`🚫 Chat request blocked — guruji ${gurujiId} has chats turned off`);
+                return;
+            }
+
+            // Require at least 5 minutes of balance at this guruji's rate before
+            // a chat session can even be requested.
+            const requestingUser = await User.findById(userId).select('walletBalance');
+            const chatRate = gurujiForCheck ? gurujiForCheck.pricePerMin : 0;
+            if (requestingUser && chatRate && requestingUser.walletBalance < chatRate * 5) {
+                io.to(room).emit('request_rejected', { reason: `You need at least ₹${chatRate * 5} in your wallet (5 minutes) to start this chat.` });
+                console.log(`🚫 Chat request blocked — ${userId} has insufficient balance for ${gurujiId}`);
                 return;
             }
 
@@ -299,7 +313,7 @@ const chatSocket = (io, admin) => {
                                     token: token || '',
                                     gurujiId: gurujiId || '',
                                 },
-                                android: { priority: 'high' },
+                                android: { priority: 'high', notification: { tag: channelName || gurujiId } },
                             });
                             console.log(`🔔 FCM push sent to guruji ${gurujiId}`);
                         }
@@ -322,7 +336,8 @@ const chatSocket = (io, admin) => {
                         channelName: channelName || '',
                         token: token || '',
                         gurujiId: gurujiId || '',
-                    });
+                    },
+                    channelName || gurujiId);
             }
         });
 

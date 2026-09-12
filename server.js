@@ -95,6 +95,7 @@ const { Server } = require('socket.io');
 const multer = require('multer');
 const nodePath = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 
 // Ensure uploads directory exists
 const uploadsDir = nodePath.join(__dirname, 'uploads');
@@ -216,10 +217,12 @@ app.put('/api/user/:userId', async (req, res) => {
 // ✅ Update Guruji profile
 app.put('/api/guruji/:gurujiId', async (req, res) => {
     try {
-        const { name, experience, specializations, pricePerMin, voiceCallRate, videoCallRate } = req.body;
-        const update = { name, experience, specializations, pricePerMin };
-        if (voiceCallRate !== undefined) update.voiceCallRate = voiceCallRate;
-        if (videoCallRate !== undefined) update.videoCallRate = videoCallRate;
+        const { name, experience, specializations } = req.body;
+        // Pricing authority is Admin-only (CMS) now — ignore any price fields
+        // an app client sends, even from an old/modified build, rather than
+        // trusting the disabled UI fields alone.
+        const pricePerMin = undefined, voiceCallRate = undefined, videoCallRate = undefined;
+        const update = {};
 
         // Log any actual price change and mark the guruji as the source, so the
         // CMS sync won't silently overwrite it on the next run.
@@ -228,7 +231,7 @@ app.put('/api/guruji/:gurujiId', async (req, res) => {
             ['voiceCallRate', voiceCallRate],
             ['videoCallRate', videoCallRate],
         ];
-        const before = await User.findById(req.params.gurujiId).select('pricePerMin voiceCallRate videoCallRate cmsAstrologerId');
+        const before = await User.findById(req.params.gurujiId).select('name experience specializations pricePerMin voiceCallRate videoCallRate cmsAstrologerId email');
         const logEntries = [];
         if (before) {
             for (const [field, newValue] of priceFields) {
@@ -257,13 +260,81 @@ app.put('/api/guruji/:gurujiId', async (req, res) => {
             }
         }
 
+        // Profile fields (name/experience/specializations) go through Admin
+        // approval instead of applying immediately. Held as a pending change
+        // on the guruji's own record; Admin approves/rejects via an emailed
+        // link, which calls the endpoints below.
+        let pendingSubmitted = false;
+        if (before) {
+            const proposed = {};
+            if (name !== undefined && name !== before.name) proposed.name = name;
+            if (experience !== undefined && experience !== before.experience) proposed.experience = experience;
+            if (specializations !== undefined && specializations !== before.specializations) proposed.specializations = specializations;
+
+            if (Object.keys(proposed).length > 0) {
+                const token = crypto.randomBytes(16).toString('hex');
+                update.pendingProfileChange = { ...proposed, submittedAt: new Date(), token };
+                pendingSubmitted = true;
+
+                // Fire-and-forget: ask the CMS (which already has working SMTP)
+                // to email Admin with Approve/Reject links. Must never delay or
+                // break the guruji's own save if the CMS is slow/unreachable.
+                fetch('https://talktoguruji.com/api/notify_profile_change', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        gurujiId: req.params.gurujiId,
+                        gurujiName: before.name,
+                        changes: proposed,
+                        token,
+                    }),
+                }).catch(err => console.error('Admin profile-change notification failed:', err.message));
+            }
+        }
+
         const { $push, ...setFields } = update;
         const guruji = await User.findByIdAndUpdate(
             req.params.gurujiId,
             $push ? { $set: setFields, $push } : setFields,
             { new: true }
         );
-        res.json({ success: true, guruji });
+        res.json({ success: true, guruji, pendingSubmitted });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ✅ Admin approves a pending profile-change request (called from the email
+// link's landing page on the CMS).
+app.post('/api/gurujis/:gurujiId/approve-profile-change', async (req, res) => {
+    try {
+        const { token } = req.body;
+        const guruji = await User.findById(req.params.gurujiId).select('pendingProfileChange');
+        if (!guruji || !guruji.pendingProfileChange || guruji.pendingProfileChange.token !== token) {
+            return res.status(400).json({ success: false, error: 'No matching pending change found (it may already be handled).' });
+        }
+        const { name, experience, specializations } = guruji.pendingProfileChange;
+        const setFields = {};
+        if (name !== undefined) setFields.name = name;
+        if (experience !== undefined) setFields.experience = experience;
+        if (specializations !== undefined) setFields.specializations = specializations;
+        await User.findByIdAndUpdate(req.params.gurujiId, { $set: setFields, $unset: { pendingProfileChange: '' } });
+        res.json({ success: true });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ✅ Admin rejects a pending profile-change request.
+app.post('/api/gurujis/:gurujiId/reject-profile-change', async (req, res) => {
+    try {
+        const { token } = req.body;
+        const guruji = await User.findById(req.params.gurujiId).select('pendingProfileChange');
+        if (!guruji || !guruji.pendingProfileChange || guruji.pendingProfileChange.token !== token) {
+            return res.status(400).json({ success: false, error: 'No matching pending change found (it may already be handled).' });
+        }
+        await User.findByIdAndUpdate(req.params.gurujiId, { $unset: { pendingProfileChange: '' } });
+        res.json({ success: true });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
     }
@@ -849,37 +920,25 @@ app.get('/api/guruji/:gurujiId/full-history', async (req, res) => {
         const CallSession  = require('./src/models/callSessionModel');
         const gurujiId = req.params.gurujiId;
 
-        // --- Chat sessions (same logic as /history) ---
+        // --- Chat transactions: one row per billed minute, not consolidated
+        // into a session total, so each individual transaction is visible. ---
         const transactions = await Transaction.find({
             gurujiId,
             reason: 'chat_with_guruji'
-        }).populate('userId', 'name').sort({ timestamp: 1 });
+        }).populate('userId', 'name').sort({ timestamp: -1 });
 
-        const chatSessions = [];
-        const activeChatSession = {};
-        for (const tx of transactions) {
-            const uid = tx.userId?._id?.toString() || 'unknown';
-            const txTime = new Date(tx.timestamp).getTime();
-            const prev = activeChatSession[uid];
-            if (!prev || txTime - prev.lastTimestamp > 10 * 60 * 1000) {
-                chatSessions.push({
-                    name: tx.userId?.name || 'Unknown User',
-                    type: 'Chat',
-                    iconType: 'chat',
-                    date: new Date(tx.timestamp).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
-                    sortDate: new Date(tx.timestamp),
-                    durationMins: 1,
-                    earning: tx.amount,
-                });
-                activeChatSession[uid] = { sessionIndex: chatSessions.length - 1, lastTimestamp: txTime };
-            } else {
-                chatSessions[prev.sessionIndex].durationMins += 1;
-                chatSessions[prev.sessionIndex].earning += tx.amount;
-                activeChatSession[uid] = { ...prev, lastTimestamp: txTime };
-            }
-        }
+        const chatSessions = transactions.map(tx => ({
+            name: tx.userId?.name || 'Unknown User',
+            type: 'Chat',
+            iconType: 'chat',
+            date: new Date(tx.timestamp).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
+            time: new Date(tx.timestamp).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }),
+            sortDate: new Date(tx.timestamp),
+            durationMins: 1,
+            earning: tx.amount,
+        }));
 
-        // --- Call sessions ---
+        // --- Call sessions (already one row per call) ---
         const callDocs = await CallSession.find({ gurujiId })
             .populate('userId', 'name')
             .sort({ startedAt: -1 });
@@ -889,6 +948,7 @@ app.get('/api/guruji/:gurujiId/full-history', async (req, res) => {
             type: cs.callType === 'video' ? 'Video Call' : 'Voice Call',
             iconType: cs.callType === 'video' ? 'video' : 'voice',
             date: new Date(cs.startedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
+            time: new Date(cs.startedAt).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }),
             sortDate: new Date(cs.startedAt),
             durationMins: cs.durationMins,
             earning: cs.totalCost,
@@ -903,10 +963,113 @@ app.get('/api/guruji/:gurujiId/full-history', async (req, res) => {
                 iconType: s.iconType,
                 duration: `${s.durationMins} min`,
                 date: s.date,
+                time: s.time,
                 earning: s.earning,
             }));
 
         res.json({ success: true, sessions: allSessions });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ─────────────────────────────────────────────
+// ✅ Chat History — browse & reopen past conversations
+// ─────────────────────────────────────────────
+
+// List of everyone a User/Guruji has ever chatted with, most recent first.
+app.get('/api/chat-partners/:selfId', async (req, res) => {
+    try {
+        const Message = require('./src/models/messageModel');
+        const mongoose = require('mongoose');
+        const selfId = new mongoose.Types.ObjectId(req.params.selfId);
+
+        const partners = await Message.aggregate([
+            { $match: { $or: [{ senderId: selfId }, { receiverId: selfId }] } },
+            { $sort: { timestamp: -1 } },
+            {
+                $group: {
+                    _id: { $cond: [{ $eq: ['$senderId', selfId] }, '$receiverId', '$senderId'] },
+                    lastMessage: { $first: '$message' },
+                    lastMediaType: { $first: '$mediaType' },
+                    lastTimestamp: { $first: '$timestamp' },
+                }
+            },
+            { $sort: { lastTimestamp: -1 } },
+        ]);
+
+        const populated = await Promise.all(partners.map(async (p) => {
+            const other = await User.findById(p._id).select('name profilePic');
+            return {
+                id: p._id.toString(),
+                name: other?.name || 'Unknown',
+                profilePic: other?.profilePic || '',
+                lastMessage: p.lastMessage || (p.lastMediaType ? `[${p.lastMediaType}]` : ''),
+                lastTimestamp: p.lastTimestamp,
+            };
+        }));
+
+        res.json({ success: true, partners: populated });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// Full message transcript between two specific people (read-only, past or present).
+app.get('/api/chat-history/:selfId/:otherId', async (req, res) => {
+    try {
+        const Message = require('./src/models/messageModel');
+        const { selfId, otherId } = req.params;
+        const history = await Message.find({
+            $or: [
+                { senderId: selfId, receiverId: otherId },
+                { senderId: otherId, receiverId: selfId }
+            ]
+        }).sort({ timestamp: 1 }).limit(500);
+
+        const plainHistory = history.map(msg => ({
+            senderId: msg.senderId.toString(),
+            receiverId: msg.receiverId.toString(),
+            message: msg.message || '',
+            mediaUrl: msg.mediaUrl,
+            mediaType: msg.mediaType,
+            timestamp: msg.timestamp,
+        }));
+
+        res.json({ success: true, messages: plainHistory });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// ─────────────────────────────────────────────
+// ✅ Support Tickets
+// ─────────────────────────────────────────────
+
+app.post('/api/support/tickets', async (req, res) => {
+    try {
+        const SupportTicket = require('./src/models/supportTicketModel');
+        const { userId, userRole, subject, message } = req.body;
+        if (!userId || !subject || !message) {
+            return res.status(400).json({ success: false, error: 'userId, subject and message are required' });
+        }
+        const ticket = await SupportTicket.create({
+            userId,
+            userRole: userRole === 'guruji' ? 'guruji' : 'user',
+            subject,
+            message,
+        });
+        res.status(201).json({ success: true, ticket });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+app.get('/api/support/tickets/:userId', async (req, res) => {
+    try {
+        const SupportTicket = require('./src/models/supportTicketModel');
+        const tickets = await SupportTicket.find({ userId: req.params.userId }).sort({ createdAt: -1 });
+        res.json({ success: true, tickets });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
     }

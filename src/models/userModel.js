@@ -39,6 +39,16 @@ const userSchema = new mongoose.Schema({
         source: { type: String, enum: ['cms', 'guruji'] },
         timestamp: { type: Date, default: Date.now },
     }],
+    // Profile edits (name/experience/specializations) a guruji submits from
+    // the app are held here pending Admin approval instead of applying
+    // immediately. Cleared once approved or rejected.
+    pendingProfileChange: {
+        name: String,
+        experience: String,
+        specializations: String,
+        submittedAt: Date,
+        token: String,
+    },
 });
 
 module.exports = mongoose.model('User', userSchema);
