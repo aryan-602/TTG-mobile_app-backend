@@ -1046,20 +1046,33 @@ app.get('/api/chat-history/:selfId/:otherId', async (req, res) => {
 // ✅ Support Tickets
 // ─────────────────────────────────────────────
 
+// Tickets are stored in the CMS's MySQL `support` table (the same one
+// admin manages from the CMS "Support Tickets" page) rather than MongoDB,
+// so both the app and Admin are looking at the same data.
 app.post('/api/support/tickets', async (req, res) => {
     try {
-        const SupportTicket = require('./src/models/supportTicketModel');
         const { userId, userRole, subject, message } = req.body;
         if (!userId || !subject || !message) {
             return res.status(400).json({ success: false, error: 'userId, subject and message are required' });
         }
-        const ticket = await SupportTicket.create({
-            userId,
-            userRole: userRole === 'guruji' ? 'guruji' : 'user',
-            subject,
-            message,
+        const submitter = await User.findById(userId).select('name');
+        const cmsRes = await fetch('https://talktoguruji.com/api/create_support_ticket', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                text: message,
+                subject,
+                submitter_id: userId,
+                submitter_name: submitter?.name || 'Unknown',
+                submitter_role: userRole === 'guruji' ? 'guruji' : 'user',
+            }),
         });
-        res.status(201).json({ success: true, ticket });
+        const cmsData = await cmsRes.json();
+        if (cmsRes.ok && cmsData.data) {
+            res.status(201).json({ success: true, ticket: cmsData.data });
+        } else {
+            res.status(500).json({ success: false, error: 'Could not create ticket' });
+        }
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
     }
@@ -1067,8 +1080,15 @@ app.post('/api/support/tickets', async (req, res) => {
 
 app.get('/api/support/tickets/:userId', async (req, res) => {
     try {
-        const SupportTicket = require('./src/models/supportTicketModel');
-        const tickets = await SupportTicket.find({ userId: req.params.userId }).sort({ createdAt: -1 });
+        const cmsRes = await fetch(`https://talktoguruji.com/api/get_support_ticket_by_submitter/${req.params.userId}`);
+        const cmsData = await cmsRes.json();
+        const tickets = (cmsData.data || []).map(t => ({
+            subject: t.subject,
+            message: t.text,
+            status: t.status,
+            adminReply: t.reply,
+            createdAt: t.created_at,
+        }));
         res.json({ success: true, tickets });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
